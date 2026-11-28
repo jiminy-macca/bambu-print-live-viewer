@@ -1,2 +1,408 @@
 # bambu-print-live-viewer
-Website for displaying Bambu printer job details including camera live view
+
+A self-hosted page for a Bambu Lab printer on your own network: the chamber camera live, with
+what the printer is actually doing underneath it. No sign-in, nothing to click — open it and
+it's there. Nothing is sent to the cloud, and nothing is ever sent to the printer.
+
+**New here? Start with [SETUP.md](SETUP.md).** This file is the reference for how it works and
+why it is built the way it is.
+
+Runs on the host it runs on, beside the games but entirely separate from them
+— its own folder, its own stack, its own network. Nothing here touches `/srv/games`.
+
+## How it works
+
+```
+                      ┌─ rtsps:322 ─▶ print-cam (mediamtx) ─ HLS:8888 ─┐
+H2C 192.168.1.50 ────┤                                                 ├─▶ print-web (node)
+      LAN only        └─ mqtts:8883 ───────────────────────────────────┘      127.0.0.1:3400
+                                   job, progress, temperatures                       │
+                                                                        Cloudflare Tunnel
+                                                                                     ▼
+                                                                   print.example.com
+```
+
+The printer's **LAN live view** (the printer must be in LAN-only mode) serves an RTSPS stream on
+port 322 — H.264, 1680×1080, 30 fps, no audio — and its **MQTT** on port 8883 pushes its whole
+state about once a second. The same access code and the same certificate open both.
+
+- **`print-cam`** — [mediamtx](https://github.com/bluenviron/mediamtx), which pulls the camera
+  and repackages it as HLS. It does **not** transcode: the printer already sends H.264, so the
+  frames are just re-wrapped into fMP4 segments. That costs almost no CPU — a transcode would
+  cost a core. Not published to the host; only `print-web` can reach it.
+- **`print-web`** — the page, and the only thing a browser ever talks to. Plain `node:http`, no
+  dependencies, same shape as the games hub. It serves the page, proxies the HLS stream and
+  holds the one MQTT link that every viewer shares, so the **access code never leaves the box**
+  and there is no CORS to arrange.
+
+Latency on the picture is about **3–5 seconds**, which is the price of HLS through a tunnel (see
+*Lower latency* below). The status figures are near enough live.
+
+### The camera only runs while a job does
+
+`CAMERA_REQUIRES_JOB` (default **true**) means the stream is served only when `gcode_state` is
+`PREPARE`, `RUNNING`, `PAUSE` or `SLICING`. Otherwise the page says so and the camera is never
+dialled at all — the printer isn't touched, and nothing goes out over the tunnel.
+
+The gate is enforced **in the server**, not just in the page: `/cam/*` answers `503` when there
+is no job, so it holds for anyone who goes at the stream URL directly. It is deliberately
+**fail-closed** — if the MQTT link is down we can't know what the printer is doing, so the
+camera stays shut and the page says the printer isn't reachable.
+
+Set `CAMERA_REQUIRES_JOB=false` to watch an idle printer too.
+
+On top of that, mediamtx only holds the camera open **while somebody is watching** and drops it
+20 seconds after the last viewer leaves. The H2C serves one camera connection at a time, so this
+keeps the way clear for Bambu Studio.
+
+### What's on the page
+
+- **The picture**, with a **side panel offset beside it**: the printer and its firmware, the
+  Wi-Fi signal (deliberately **no IP** — the page is public), what hardware is fitted, the
+  **tool bay**, then a rule, and below it the AMS spools, any warnings, and the lights.
+- **Toolhead** is the two mounted hotends, boxed off together, **left then right as you face
+  the machine**. Each is drawn as its own silhouette — the standard H2 hotend is the short wide
+  one with the finned heatsink, the induction one is slim with a bracket and a long shaft — and
+  **a hotend holding filament has a thin line of that filament's colour straight down the
+  middle of it**.
+- **Tool bay** is the spares, as plain boxes: bore and what is loaded, no pictures. Five
+  drawings cost more height than the panel can spare, and for a spare the bore is the point.
+- Hovering any hotend gives its type, filament, time printed and serial.
+
+### Everything on one screen
+
+On a wide window the page is built to fit the window exactly, with nothing to scroll: the
+script works out how much height is left once the job panel and the controls are measured,
+hands that to the camera as `--video-h`, and the column's width follows from the camera's
+1680x1080 — which is also why the job panel lines up with the picture rather than running the
+full width of the page.
+
+It only pins the page shut (`html.fitted`) once it knows the side panel will go in too;
+otherwise it still sizes the camera sensibly and lets the page scroll like any other. Measured
+with `scrollHeight` against the viewport rather than by eye:
+
+| Viewport | Result | Camera |
+|---|---|---|
+| 3840x2160 (4K at 100%) | no scroll | 2825 x 1816 |
+| 2560x1440 (4K at 150%) | no scroll | 1705 x 1096 |
+| 1920x1080 (4K at 200%, or 1080p) | no scroll | 1199 x 771 |
+| ~1600x1000 (laptop) | no scroll | 1075 x 691 |
+| ~1366x900 | scrolls ~18px | 919 x 591 |
+
+Two things that make that work and are easy to undo by accident:
+
+- `.main-col`'s width is deliberately `calc(var(--video-h) * 1680 / 1080)` with **no
+  `min(100%, …)`** in it. The grid column is auto-sized, so a percentage there is treated as
+  auto while the column is measured and the column ends up as wide as the longest job name
+  instead of as wide as the camera.
+- The tight-window rules are **last in `style.css`**. A media query adds no specificity, so
+  placed any earlier they lose the cascade to the plain `.side` rules and silently do nothing.
+- **Underneath**, the job: its name, progress, speed preset, layer, elapsed, and the three
+  temperatures — with time left and the clock time it finishes at. Where the job has somewhere
+  to link to, **the name itself is the link** rather than a separate line repeating it.
+- **A fault is said where the job is**, not only in the side panel: an alert line above the
+  progress bar names the warning and links to its wiki page. A paused print whose only clue was
+  the word "Paused" in grey was exactly the case the page was being opened for.
+- **The Live pill counts who is watching.** Every open page polls `/api/status` with a random
+  id it keeps in `sessionStorage` for that tab, and the server counts the ids seen in the last
+  12 seconds. Nothing is kept about anyone — an opaque id and a timestamp, both gone within
+  seconds of the tab closing, and the map is capped so junk ids can't grow it. Counting our own
+  pollers rather than asking mediamtx is both simpler and more honest: it counts people with
+  the page open, which is the question. Browsers throttle timers in a backgrounded tab to about
+  once a minute, so a tab somebody has put aside drops out of the window by itself.
+- **History** lists the last ten prints with how long each took, how it ended and its link.
+- **Notify me** is off until asked for and remembered per browser; it raises a desktop
+  notification when a print stops. The Bambu app already covers the phone, so this is only for
+  whichever machine has the page open.
+
+**Elapsed** is the one figure the printer does not report. `jobs.js` watches the status go by
+and pins a start time to each job id. A print that was already running when the service started
+still gets one: at *p* per cent with *r* minutes left the whole job is `r / (1 - p/100)`, so it
+began that much minus *r* ago. Wound back like that it is **marked with a `~`**, in the readout
+and in the history, because it is only as good as the printer's own estimate.
+
+The finish time (`8:17am 29/11/26`) is worked out in the browser from the viewer's own clock,
+so it reads in their timezone, and is recomputed every poll — the printer's estimate wanders,
+so the finish time wanders with it. A **paused** printer shows the countdown but no finish
+time: its "time left" has stopped counting down, so any clock time it implied would be wrong.
+
+### Phones and tablets
+
+The two columns become one below **1100px** — chosen so an iPad in landscape (1024) stacks and
+gets a full-width camera instead of a cramped pair of columns. Stacked, `.main-col` becomes
+`display: contents` so the camera can be `position: sticky` against the whole page rather than
+only its own column: **the details scroll underneath while the picture stays at the top**.
+
+Three things the measurements turned up, all of which looked fine until checked:
+
+- **A phone held sideways got a camera taller than the screen** — stacked, the frame was sized
+  purely by width, so 852x393 gave an 818x526 picture you had to scroll to see the bottom of.
+  The frame is now capped by height as well.
+- **Landscape is handled on its own.** Between 760px and 1100px wide and under 560px tall the
+  two columns come back, narrower, with the side panel scrolling by itself — stacking there
+  wastes most of the screen and leaves nowhere to scroll the details into. The camera is sized
+  so the job panel beneath it still fits.
+- **`position: static` on the frame set the Live pill loose onto the page**, because the pill is
+  absolutely positioned against it. Any override of the frame's positioning has to stay
+  `sticky` or `relative`.
+
+Measured across devices: no horizontal overflow anywhere, and the pill covers between 0.6% and
+4.5% of the picture (its worst case being the smallest phone), in the top-left corner where
+the gantry sits rather than over the plate.
+
+### What the printer reports
+
+Read live off the printer on 2026-11-28; `/api/status` is this, normalised, with `null` for
+anything missing rather than a guess:
+
+| Page | MQTT field |
+|---|---|
+| state, and the job gate | `print.gcode_state` — `IDLE`/`PREPARE`/`RUNNING`/`PAUSE`/`FINISH`/`FAILED` |
+| job name | `print.subtask_name` |
+| progress | `print.mc_percent`, `print.mc_remaining_time` (minutes) |
+| layer | `print.layer_num` / `print.total_layer_num` |
+| nozzle | `print.nozzle_temper` / `print.nozzle_target_temper` |
+| bed | `print.bed_temper` / `print.bed_target_temper` |
+| chamber | `print.device.ctc.info.temp` — **the H2's own spot**; older models use `print.chamber_temper` |
+| firmware | `info.module[]` where `name == "ota"` → `sw_ver`. **Not in the status push** — it needs the separate `get_version` request |
+| Wi-Fi | `print.wifi_signal` |
+| hardware fitted | `print.nozzle_type` / `nozzle_diameter`, `device.extruder.info[]`, `device.plate.cur_id`, `ams.ams[]`, `ipcam.resolution`, and `device.fire_ext` / `device.fourth_axis` (listed only when `connect_flag` is set) |
+| AMS spools | `print.ams.ams[]` → per unit `humidity_raw` and `temp`, per tray `tray_sub_brands`/`tray_type`, `tray_color`, `remain`; `ams.tray_now` marks the one feeding |
+| AMS unit names | `info.module[]` again: a unit appears as `<code>/<unit id>`, and the code says what it is — `n3f` → AMS 2 Pro, `n3s` → AMS HT (`AMS_NAMES` in `printer.js`). Keyed on the code, not the unit id, so re-addressing a unit or adding a third still names it correctly; an unknown code falls back to `Unit <id>` |
+| tool bay | `print.device.nozzle.exist` is a **bitmask of occupied positions** (`0x3E0003` = 0, 1, 17–21) and `device.nozzle.info[]` has one entry per set bit. Positions 0 and 1 are the two extruder mounts — they line up with `device.extruder.info[]` — and 16 upwards is the bay. Per hotend: `type`, `diameter`, `sn`, `fila_id`, `color_m` (RGBA; `00000000` means none) and `p_t`. A mount with nothing in it still reports an entry, with `sn` `"N/A"` and everything zero |
+| a hotend with no serial | **Not an empty mount.** A standard H2 nozzle has no electronics, so the printer sets its `exist` bit and reports its type and bore but cannot identify it: `sn` comes back `"N/A"` with zero wear and zero print time. The six `wtm` modules in the version list are exactly the six induction hotends. So presence is the **exist bit**, never whether there is a serial |
+| hotend print time | `p_t`, **in seconds** — position 0's counter advanced by exactly the wall-clock gap between two probes while it was printing |
+| what filament a hotend holds | `fila_id` uses the same codes as the AMS trays (`GFG00`, `GFA00`…), so the **loaded spools are the lookup table** for what those codes mean — no hardcoded list. An unknown code is shown as itself |
+| speed preset | `print.spd_lvl` 1–4 → Silent / Standard / Sport / Ludicrous, with `spd_mag` as the percentage (shown only when it isn't 100) |
+| firmware update waiting | `print.upgrade_state.{ota,ahb,ams,ext}_new_version_number` — all empty means up to date, which is the case here, so **the "update" badge has never been seen populated** |
+| which job this is | `print.job_id` (`subtask_id` / `task_id` carry the same value) — what a start time is pinned to |
+| warnings | `print.hms[]` — `attr` and `code`, two 32-bit words. A light reported as `flashing` is shown as `on`: on or off is all the panel is saying |
+| lights | `print.lights_report[]` — `chamber_light`, `chamber_light2`, `work_light` |
+| job link | `print.design_id` with `print_type == "cloud"` |
+
+Two requests go out on connect: `pushall` for the running state, and `get_version` for the
+module list. After that the printer pushes its whole state (about 10 KB) roughly once a second
+on its own; updates are merged rather than replaced in case a firmware ever sends partial ones.
+
+The model name is **not** read from MQTT — `device.type` is just `1`, and the serial prefix
+isn't a mapping worth guessing at. It comes from `PRINTER_MODEL` instead.
+
+### Four things in here that are not verified
+
+Everything else on the page was read off the printer and checked. These three could not be, and
+each fails harmlessly:
+
+1. **The MakerWorld link.** `https://makerworld.com/en/models/<design_id>` matches the URL shape
+   seen in the wild, but makerworld.com answers automated requests with 403, so it could not be
+   confirmed from here. A wrong guess is a link that 404s.
+2. **HMS severity.** The code format itself is now confirmed (see below), but how the words
+   map to fatal/serious/common is not, so the page shows the code rather than inventing a
+   seriousness for it.
+3. **Which hotend is which family, and which side it is on.** Neither is in the data — `type`
+   (`HS00`/`HS01`) tracks the bore, not the family, and nothing says left from right. Both come
+   from the user (2026-11-28): **position 1 is the left extruder** and carries a standard H2
+   nozzle, **position 0 is the right one** and carries an induction nozzle, as does the whole
+   bay. It all lives in `EXTRUDERS` in `printer.js`, which also sets the order they are drawn
+   in. Nothing else depends on it.
+   The bay draws **only the positions that are occupied**, so it shows five, not a fixed six.
+4. **Which spool is feeding, on a single-slot AMS.** `ams.tray_now` is a global slot number:
+   `unit * 4 + slot` on a four-slot unit, which is confirmed. The single-slot unit here reports
+   id 128, and its own id is assumed to be its slot number. Only the four-slot case could be
+   tested, so a spool in the HT may not show its "feeding" marker.
+
+**The HMS format is no longer a guess.** On 2026-11-28 the printer raised a real one while the
+AI paused a print: `attr` 201327360, `code` 196616, which formats as
+`HMS_0C00_0300_0003_0008` — exactly the wiki's page for *possible spaghetti defects*, and the
+camera showed genuine spaghetti. So `attr >> 16`, `attr & 0xFFFF`, `code >> 16`,
+`code & 0xFFFF` is right, and the per-code URL is real:
+`wiki.bambulab.com/en/h2/troubleshooting/hmscode/<groups>`, with the H2 having its own section.
+
+`LABELS` in `printer.js#hms()` gives a plain-English name to codes that have actually been seen
+and checked against the wiki — one entry so far. Anything else shows its code and links out; a
+guessed label would be worse than none.
+
+`print_error` is a **separate namespace** from HMS with its own messages, and is shown as
+grouped hex (`0300_8003`, the AI monitor's spaghetti alert) rather than as a bare 50364419. It
+clears when the print is resumed; the HMS warning persists until acknowledged.
+
+### Four things that are not obvious
+
+1. **The certificate is pinned, not verified.** The printer's TLS certificate — the same one on
+   322 and 8883 — is signed by Bambu's device CA and names the printer's *serial*
+   (`CN=01PABC123456789`), not its IP, so ordinary verification can never pass. Both clients are
+   given its SHA-256 fingerprint instead (`BAMBU_CERT_SHA256`). It runs to 2036, so this is
+   stable. **The serial in that CN is also `BAMBU_SERIAL`**, which the MQTT topics need.
+2. **mediamtx hands each viewer a session cookie** (`hlsSession`) and refuses later requests
+   without it. The proxy in `web/server.js` is therefore cookie-transparent, and strips `Secure`
+   from the cookie when the page itself came over plain HTTP (testing on the box) so the browser
+   keeps it. It also always sends the `?cookieCheck=1` that mediamtx would otherwise 302 for.
+3. **A path in `mediamtx.yml` may not be empty.** mediamtx panics with
+   `reflect.Value.Addr of unaddressable value` when it merges environment variables over a null
+   path entry, which is why `h2c` carries a placeholder `source: publisher` that the environment
+   then overrides.
+4. **The MQTT client is hand-rolled** (`web/mqtt.js`, ~200 lines) so this service keeps its "no
+   dependencies, no install step" shape — the container runs `node server.js` on a stock node
+   image. It does CONNECT/SUBSCRIBE/PUBLISH at QoS 0 and nothing else, which is all the printer
+   needs. If it ever needs QoS 1 or retained messages, swap it for the `mqtt` package rather
+   than growing that file.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `docker-compose.yml` | the stack: `print-cam` and `print-web` |
+| `mediamtx.yml` | mediamtx's settings; the stream URL and fingerprint come from the environment |
+| `.env` | the four `BAMBU_*` values and `CAMERA_REQUIRES_JOB` (mode 600, git-ignored) |
+| `web/server.js` | the page server, the HLS proxy and the job gate (`VERSION` lives here) |
+| `web/printer.js` | the MQTT link, reconnection, and the status the page is given |
+| `web/jobs.js` | start times and the print history, in `/srv/printdata/history.json` |
+| `web/mqtt.js` | the minimal MQTT 3.1.1 client |
+| `web/public/` | `index.html`, `style.css`, `app.js`, `icon.svg` |
+| `web/public/vendor/hls.js` | hls.js 1.5.20 (light build), vendored — the CSP forbids a CDN |
+
+Routes: `/` the page, `/cam/*` the stream (gated), `/api/status` what the printer is doing,
+`/api/history` the last ten prints, `/healthz` version and link health.
+
+**`/srv/printdata` must exist before deploying** — it is bind-mounted at `/data` and holds
+`history.json` (the finished prints, and the job currently on the bed with its start time, so a
+restart doesn't lose it). It is written atomically, through a temp file and a rename, and the
+history is capped at 50 entries. The job log runs on its own two-second timer rather than off
+page requests, so prints are recorded whether or not anyone is watching.
+
+## Deploying
+
+The secrets are never in this folder's git-tracked files. They live in `/srv/print/.env` (mode
+600) for the command line, and in the Portainer stack's environment variables for Portainer:
+
+```
+BAMBU_IP=192.168.1.50
+BAMBU_ACCESS_CODE=<printer screen → Settings → WLAN → Access Code>
+BAMBU_CERT_SHA256=<the certificate fingerprint; see below>
+BAMBU_SERIAL=<the printer's serial; it is the CN of that certificate>
+CAMERA_REQUIRES_JOB=true
+PRINTER_MODEL="Bambu Lab H2C"
+```
+
+`PRINTER_MODEL` is quoted because of the spaces: unquoted it still works in Portainer and in
+Compose, but it breaks `. /srv/print/.env` in a shell.
+
+**Portainer** — Stacks → Add stack → name it exactly **`print`** → Web editor → paste
+`docker-compose.yml` → add those under Environment variables (Advanced mode) → Deploy.
+
+**Command line** — `cd /srv/print && docker compose up -d`.
+
+**Cloudflare** — in the dashboard, add a public hostname to the existing tunnel
+(for example `cloudflared`, with host networking): `print.example.com` →
+`http://localhost:3400`. That is the only step that isn't on this box.
+
+### Changing things
+
+The code is mounted from `/srv/print`, so:
+
+- `web/public/*` — live on the next page load, nothing to restart.
+- `web/server.js`, `web/printer.js`, `web/mqtt.js` — `docker restart print-web`.
+- `mediamtx.yml` or any environment variable — `docker restart print-cam` (a changed
+  `docker-compose.yml` needs the Portainer stack updated instead).
+
+`curl -s localhost:3400/healthz` says which version is actually running and whether the MQTT
+link is up.
+
+## If the picture stops
+
+Work down this list; each step is independent of the ones below it.
+
+1. **Is a job actually running?** By default an idle printer shows no picture, on purpose.
+   `curl -s localhost:3400/api/status` says what the printer reports.
+2. **Is the printer in LAN-only mode with live view on?** Cloud mode closes port 322. Check from
+   the box: `timeout 3 bash -c 'echo > /dev/tcp/192.168.1.50/322' && echo open`.
+3. **Is Bambu Studio watching?** The H2C serves one camera connection at a time.
+4. **`docker logs print-cam`** (picture) and **`docker logs print-web`** (status) name the real
+   fault. The two that matter:
+   - `failed to verify certificate` / `certificate fingerprint mismatch` → the fingerprint is
+     stale (below).
+   - `bad username or password` → the access code changed. It changes whenever the printer's
+     network settings are reset.
+5. **The certificate fingerprint and serial.** Re-read both on the box, put them in
+   `BAMBU_CERT_SHA256` and `BAMBU_SERIAL` (and the Portainer stack variables), then restart:
+
+   ```sh
+   openssl s_client -connect 192.168.1.50:322 </dev/null 2>/dev/null \
+     | sed -n '/BEGIN/,/END/p' > /tmp/printer.crt
+   openssl x509 -in /tmp/printer.crt -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':'
+   openssl x509 -in /tmp/printer.crt -noout -subject   # CN=<serial>
+   ```
+
+6. **The IP moved.** Give the printer a DHCP reservation on the router, or update `BAMBU_IP`.
+
+## Notes and things not done
+
+- **No audio.** The printer doesn't send any, so the page has no volume control.
+- **Two hotend fields are deliberately not shown.** `wear` reads 128 for every fitted hotend and
+  0 for the empty mount, so it behaves like a flag rather than a percentage; `tm` is 350 for all
+  of them, plausibly the maximum temperature. Neither has enough evidence behind it to put a
+  label on. `holder.pos` and `ext_tool.mount` may track which bay slot is being reached for, but
+  that needs watching a tool change to confirm.
+- **Lower latency.** mediamtx can do low-latency HLS (`hlsVariant: lowLatency`, about 1 second)
+  and WebRTC (sub-second). Neither suits this setup as it stands: low-latency HLS depends on
+  chunked, blocking responses that the Cloudflare Tunnel buffers, and WebRTC wants UDP straight
+  to the box, which an HTTP tunnel can't carry. Both would work fine for a viewer on the LAN.
+- **The page polls `/api/status` every 3 seconds** rather than holding a socket open. It is one
+  small request and it survives anything the tunnel does to long-lived connections.
+- **Nothing is read back to the printer.** The MQTT link only subscribes and asks for a dump; it
+  never sends a command. Pausing or stopping a print from the page would be a deliberate step,
+  and would want some kind of sign-in first, which this site does not have.
+- **The plate's picture is there for SD-card prints only** — built, and it degrades quietly.
+  See *The plate picture* below.
+- **Still on the table:** `print.stg_cur` and `print.stg`, which name the current stage ("auto
+  bed levelling", "changing filament") and would fill the silence during `PREPARE` — the stage
+  codes are a lookup table that wants checking against a printer rather than writing from
+  memory; and `print.gcode_file_prepare_percent` for download progress before a print begins.
+
+### The plate picture
+
+Every `.3mf` is a zip, and the slicer puts these inside it:
+
+| Entry | What it is |
+|---|---|
+| `Metadata/plate_<n>.png` | the render of the plate — what the page shows |
+| `Metadata/plate_<n>_small.png` | the same, smaller |
+| `Metadata/top_<n>.png` | a top-down view of the plate |
+| `Metadata/pick_<n>.png` | the colour-coded footprint the printer uses to pick parts to skip |
+
+`thumbnail.js` logs in over FTPS, finds the `.3mf`, pulls `Metadata/plate_<n>.png` out of it
+with `zip.js` and caches it under `/srv/printdata/thumbs/<job>.png`. Changing `WANTED` in
+`thumbnail.js` serves the top-down or pick image instead — the plumbing is identical.
+
+On the page it fills the frame while the stream is coming up, then shrinks into the top-right
+corner, which the camera angle leaves empty.
+
+**It only works for prints started from the SD card.** FTPS exposes the card and nothing else —
+the root holds `/ipcam`, `/timelapse` and `System Volume Information`, with no `/cache` and no
+`.3mf`. A cloud job's file lives in internal storage (`print.gcode_file` is
+`/data/Metadata/plate_1.gcode`), which FTP cannot reach, so there is nothing to fetch and the
+page simply carries on without a picture.
+
+The printer is asked **once per job, not once per request**: the answer is memoised, misses
+included, so a cloud print costs one failed lookup (~0.9s) and every request after it is
+instant. Finding the file is best-effort — the printer names the gcode, not the 3mf, so it
+matches a `.3mf` on the card against the job name and otherwise takes the most recent one.
+
+What has and hasn't been tested, since the printer has been running cloud jobs throughout:
+`zip.js` is verified byte-exact against both deflated and stored archives; `ftps.js` is
+verified against the printer itself (fingerprint check, directory listing, and a binary
+download whose length matched the listing exactly); the 404 path and its memoising are
+verified; the page's display of a cached picture is verified. **The one step never exercised
+end to end is matching a real SD-card job to its `.3mf`** — there has not been an SD print to
+try it on.
+
+### Two notes on FTPS
+
+Both cost an hour to find, and anything revisiting the thumbnail will hit them again:
+
+1. **Send the transfer command before awaiting the data handshake.** vsftpd does not begin the
+   data channel's TLS handshake until it has the command, so connecting and waiting for the
+   handshake first deadlocks — `PASV`, open the socket, send `LIST`/`RETR`, *then* await it.
+2. **Force TLS 1.2 on the control connection.** vsftpd wants the data channel to resume the
+   control session; under TLS 1.3 the ticket arrives asynchronously after the handshake, so
+   `getSession()` is empty exactly when the data connection needs it.
+- **The page is `noindex`** and there is no sign-in, by design: anybody with the URL can watch.

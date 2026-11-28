@@ -1,0 +1,289 @@
+// The printer camera page.
+//
+// Serves the static page and proxies the HLS stream from mediamtx (the "cam" service), which
+// pulls the H2C's LAN camera over RTSPS. The browser only ever talks to this server, so the
+// printer's access code never leaves the box and nothing needs CORS.
+//
+// No dependencies: plain node:http, same as the games hub.
+
+import http from 'node:http';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Printer } from './printer.js';
+import { JobLog, historyPath } from './jobs.js';
+import { Thumbnails } from './thumbnail.js';
+
+export const VERSION = '0.11';
+
+const PORT = Number(process.env.PORT || 3400);
+// Where mediamtx serves HLS, and the path name inside it.
+const CAM_HOST = process.env.CAM_HOST || 'cam';
+const CAM_PORT = Number(process.env.CAM_PORT || 8888);
+const CAM_PATH = process.env.CAM_PATH || 'h2c';
+
+// The camera is only served while a job is on the bed. Set CAMERA_REQUIRES_JOB=false to watch
+// an idle printer. This is enforced here rather than only in the page, so the gate holds for
+// anyone who goes at the stream URL directly.
+const REQUIRE_JOB = process.env.CAMERA_REQUIRES_JOB !== 'false';
+
+const printer = new Printer({
+  host: process.env.BAMBU_IP,
+  accessCode: process.env.BAMBU_ACCESS_CODE,
+  serial: process.env.BAMBU_SERIAL,
+  fingerprint: process.env.BAMBU_CERT_SHA256,
+  model: process.env.PRINTER_MODEL || 'Bambu Lab H2C',
+}).start();
+
+// Watches jobs go by whether anybody is looking or not, so the history is complete and a
+// start time is pinned the moment a print begins.
+const jobs = new JobLog({ path: historyPath() });
+
+// The sliced plate's picture, off the SD card. Only ever available for prints started from the
+// card — see thumbnail.js — so a miss is normal and silent.
+const thumbnails = new Thumbnails({
+  host: process.env.BAMBU_IP,
+  accessCode: process.env.BAMBU_ACCESS_CODE,
+  fingerprint: process.env.BAMBU_CERT_SHA256,
+  dataDir: process.env.DATA_DIR,
+});
+setInterval(() => jobs.observe(printer.status()), 2000).unref?.();
+
+const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.webmanifest': 'application/manifest+json',
+};
+
+// blob: is needed twice over for hls.js: it hands the <video> a MediaSource as a blob URL, and it
+// runs its demuxer in a worker built from a blob.
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'same-origin',
+  'X-Frame-Options': 'DENY',
+  'Content-Security-Policy':
+    "default-src 'self'; script-src 'self' blob:; worker-src 'self' blob:; " +
+    "media-src 'self' blob:; connect-src 'self'; style-src 'self' 'unsafe-inline'; " +
+    "img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+};
+
+function send(res, status, body, headers = {}) {
+  const isJson = body !== null && typeof body === 'object';
+  res.writeHead(status, {
+    ...SECURITY_HEADERS,
+    'Content-Type': isJson ? MIME['.json'] : 'text/plain; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...headers,
+  });
+  res.end(isJson ? JSON.stringify(body) : body);
+}
+
+// ---------------------------------------------------------------- static files
+
+async function serveStatic(req, res, urlPath) {
+  const rel = urlPath === '/' ? 'index.html' : urlPath.slice(1);
+  // Resolve and check it is still inside public/ (blocks ../ and absolute paths).
+  const file = path.resolve(PUBLIC, rel);
+  if (file !== PUBLIC && !file.startsWith(PUBLIC + path.sep)) return send(res, 403, 'forbidden');
+
+  let stat;
+  try {
+    stat = await fsp.stat(file);
+  } catch {
+    return send(res, 404, 'not found');
+  }
+  if (!stat.isFile()) return send(res, 404, 'not found');
+
+  const ext = path.extname(file);
+  const tag = `"${stat.size.toString(36)}-${stat.mtimeMs.toString(36)}"`;
+  if (req.headers['if-none-match'] === tag) {
+    return res.writeHead(304, { ...SECURITY_HEADERS, ETag: tag }).end();
+  }
+  res.writeHead(200, {
+    ...SECURITY_HEADERS,
+    'Content-Type': MIME[ext] || 'application/octet-stream',
+    'Content-Length': stat.size,
+    // The vendored library is immutable; everything else is re-checked each load.
+    'Cache-Control': urlPath.startsWith('/vendor/') ? 'public, max-age=604800' : 'no-cache',
+    ETag: tag,
+  });
+  if (req.method === 'HEAD') return res.end();
+  fs.createReadStream(file).pipe(res);
+}
+
+// ---------------------------------------------------------------- HLS proxy
+
+// /cam/<file> → http://cam:8888/<path>/<file>. The playlist's own references are relative, so
+// the segments come back through here too.
+//
+// mediamtx gives each viewer an "hlsSession" cookie on the master playlist and refuses every
+// later request without it ("session not found"), so the proxy is cookie-transparent: the
+// browser's cookies go up, mediamtx's come back down. It also bounces a first request through a
+// 302 to check cookies work at all; sending the query parameter it looks for skips that.
+function proxyCam(req, res, urlPath) {
+  const name = urlPath.slice('/cam/'.length);
+  if (!/^[A-Za-z0-9._-]{1,128}$/.test(name) || name.includes('..')) {
+    return send(res, 400, 'bad request');
+  }
+  if (REQUIRE_JOB) {
+    const s = printer.status();
+    if (!s.active) {
+      // 503 rather than 403: this is "not now", and hls.js treats it as a retryable network
+      // error, which is exactly right — the page polls and starts the stream when a job begins.
+      return send(res, 503, {
+        error: s.online ? 'idle' : 'printer unreachable',
+        state: s.state,
+      });
+    }
+  }
+
+  const sent = req.headers.cookie || '';
+  const cookie = sent.includes('cookieCheck=') ? sent : [sent, 'cookieCheck=1'].filter(Boolean).join('; ');
+  const https = (req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
+
+  const upstream = http.request(
+    {
+      host: CAM_HOST,
+      port: CAM_PORT,
+      path: `/${CAM_PATH}/${name}?cookieCheck=1`,
+      method: 'GET',
+      headers: { accept: req.headers.accept || '*/*', cookie },
+      // The first viewer waits while mediamtx dials the printer (sourceOnDemandStartTimeout).
+      timeout: 20_000,
+    },
+    (up) => {
+      const headers = {
+        ...SECURITY_HEADERS,
+        'Content-Type': up.headers['content-type'] || 'application/octet-stream',
+        // Playlists change every segment. Segments have unique names, but they are session
+        // -scoped, so they stay private to the browser rather than cacheable by the tunnel.
+        'Cache-Control': name.endsWith('.m3u8') ? 'no-store' : 'private, max-age=30',
+      };
+      const setCookie = up.headers['set-cookie'];
+      if (setCookie) {
+        // mediamtx marks its cookie Secure/SameSite=None, which a browser drops when the page
+        // came over plain HTTP (testing on the box, or over the LAN). Through the tunnel the
+        // page is HTTPS and the flags are kept as they are.
+        headers['Set-Cookie'] = https
+          ? setCookie
+          : setCookie.map((c) =>
+              c.replace(/;\s*Secure/gi, '').replace(/;\s*Partitioned/gi, '').replace(/;\s*SameSite=None/gi, '; SameSite=Lax'),
+            );
+      }
+      res.writeHead(up.statusCode || 502, headers);
+      up.pipe(res);
+    },
+  );
+  upstream.on('timeout', () => upstream.destroy(new Error('camera timed out')));
+  upstream.on('error', (err) => {
+    if (!res.headersSent) send(res, 503, { error: 'camera unavailable', detail: err.message });
+    else res.destroy();
+  });
+  req.on('close', () => upstream.destroy());
+  upstream.end();
+}
+
+// ---------------------------------------------------------------- who is watching
+//
+// Every open page polls /api/status every few seconds carrying a random id it keeps for the
+// tab, so counting the ids seen lately counts the tabs actually watching. Nothing is stored
+// about anyone: just an opaque id and the time it last asked, both forgotten within seconds of
+// the tab closing. Browsers throttle timers in a backgrounded tab to about once a minute, so a
+// tab somebody has put aside falls out of the window on its own, which is the behaviour we
+// want anyway.
+
+const VIEWER_TTL = 12_000;
+const MAX_VIEWERS = 500; // a ceiling, so a flood of junk ids can't grow the map without bound
+const viewers = new Map();
+
+function noteViewer(id) {
+  if (!id || !/^[A-Za-z0-9-]{8,64}$/.test(id)) return;
+  if (!viewers.has(id) && viewers.size >= MAX_VIEWERS) return;
+  viewers.set(id, Date.now());
+}
+
+function countViewers() {
+  const cutoff = Date.now() - VIEWER_TTL;
+  for (const [id, seen] of viewers) if (seen < cutoff) viewers.delete(id);
+  return viewers.size;
+}
+
+// ---------------------------------------------------------------- the plate's picture
+
+async function serveThumbnail(req, res) {
+  const file = await thumbnails.forJob(printer.status());
+  if (!file) return send(res, 404, { error: 'no picture for this job' });
+  let stat;
+  try {
+    stat = await fsp.stat(file);
+  } catch {
+    return send(res, 404, { error: 'no picture for this job' });
+  }
+  res.writeHead(200, {
+    ...SECURITY_HEADERS,
+    'Content-Type': MIME['.png'],
+    'Content-Length': stat.size,
+    // Tied to one job and never rewritten, so the browser may hold on to it.
+    'Cache-Control': 'private, max-age=3600',
+  });
+  if (req.method === 'HEAD') return res.end();
+  fs.createReadStream(file).pipe(res);
+}
+
+// ---------------------------------------------------------------- routing
+
+const server = http.createServer((req, res) => {
+  let urlPath;
+  let query;
+  try {
+    const parsed = new URL(req.url, 'http://localhost');
+    urlPath = decodeURIComponent(parsed.pathname);
+    query = parsed.searchParams;
+  } catch {
+    return send(res, 400, 'bad request');
+  }
+
+  if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'method not allowed');
+
+  if (urlPath === '/healthz') {
+    const s = printer.status();
+    return send(res, 200, {
+      ok: true,
+      version: VERSION,
+      camera: `${CAM_HOST}:${CAM_PORT}/${CAM_PATH}`,
+      printer: { online: s.online, state: s.state, problem: s.problem },
+      requireJob: REQUIRE_JOB,
+      viewers: countViewers(),
+    });
+  }
+  if (urlPath === '/api/status') {
+    noteViewer(query.get('v'));
+    return send(res, 200, {
+      ...printer.status(),
+      requireJob: REQUIRE_JOB,
+      started: jobs.current(),
+      viewers: countViewers(),
+    });
+  }
+  if (urlPath === '/api/thumbnail') {
+    return serveThumbnail(req, res);
+  }
+  if (urlPath === '/api/history') {
+    return send(res, 200, { prints: jobs.recent(10) });
+  }
+  if (urlPath.startsWith('/cam/')) return proxyCam(req, res, urlPath);
+  return serveStatic(req, res, urlPath);
+});
+
+server.listen(PORT, () => {
+  console.log(`print page ${VERSION} listening on :${PORT}, camera via ${CAM_HOST}:${CAM_PORT}/${CAM_PATH}`);
+});

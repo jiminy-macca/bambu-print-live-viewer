@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0c0e12">
+<meta name="robots" content="noindex, nofollow">
+<title>print</title>  <!-- replaced with the hostname at load -->
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<header class="bar">
+  <div class="brand">
+    <span class="mark" aria-hidden="true"></span>
+    <h1><span id="brand-name">print</span><span class="dim" id="brand-rest"></span></h1>
+  </div>
+</header>
+
+<main>
+  <section class="stage">
+
+    <!-- The picture, with the printer's own details offset beside it. Everything in the left
+         column is exactly as wide as the camera. -->
+    <div class="viewer">
+      <div class="main-col">
+      <div class="frame">
+        <div class="badge" id="status" data-state="connecting">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="status-text">Connecting</span>
+          <span class="watchers" id="watchers" hidden></span>
+        </div>
+        <video id="video" playsinline muted autoplay disablepictureinpicture></video>
+        <!-- The sliced plate, off the SD card. Fills the frame while the stream loads, then
+             shrinks into the top-right corner, which the camera angle leaves empty. -->
+        <img id="poster" class="poster" alt="The plate being printed" hidden>
+        <div class="overlay" id="overlay">
+          <div class="idle-mark" aria-hidden="true"></div>
+          <div class="spinner" aria-hidden="true"></div>
+          <p id="overlay-text">Waking the camera…</p>
+          <button id="retry" class="primary" hidden>Try again</button>
+        </div>
+      </div>
+
+      <!-- What the printer is doing right now. Hidden until the first report arrives. -->
+      <section class="status" id="status-panel" hidden aria-live="polite">
+        <div class="job">
+          <span class="job-name" id="job-name">—</span>
+          <span class="job-eta dim" id="job-eta"></span>
+        </div>
+        <p class="alert" id="alert" hidden></p>
+        <div class="progress" id="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+          <div class="progress-fill" id="progress-fill"></div>
+        </div>
+        <dl class="readouts">
+          <div><dt>Progress</dt><dd id="r-percent">—</dd></div>
+          <div><dt>Speed</dt><dd id="r-speed">—</dd></div>
+          <div><dt>Layer</dt><dd id="r-layer">—</dd></div>
+          <div><dt>Elapsed</dt><dd id="r-elapsed">—</dd></div>
+          <div><dt>Nozzle</dt><dd id="r-nozzle">—</dd></div>
+          <div><dt>Bed</dt><dd id="r-bed">—</dd></div>
+          <div><dt>Chamber</dt><dd id="r-chamber">—</dd></div>
+        </dl>
+      </section>
+
+      <div class="controls">
+        <div class="caption">
+          <strong id="caption-model">Bambu Lab H2C</strong>
+          <span class="dim">chamber camera · LAN live view</span>
+        </div>
+        <div class="buttons">
+          <button id="live" title="Jump to the live edge">Go live</button>
+          <button id="notify" title="Tell me when a print finishes">Notify me</button>
+          <button id="history-btn" title="The last ten prints">History</button>
+          <button id="fullscreen" title="Fullscreen">Fullscreen</button>
+        </div>
+      </div>
+      </div><!-- /.main-col -->
+
+      <aside class="side" id="side" hidden aria-label="Printer details">
+        <section class="block">
+          <h2 id="printer-model">Printer</h2>
+          <dl class="pairs">
+            <dt>Firmware</dt><dd id="p-firmware">—</dd>
+            <dt>Wi-Fi</dt><dd id="p-wifi">—</dd>
+          </dl>
+        </section>
+
+        <section class="block" id="hardware-block">
+          <h2>Hardware fitted</h2>
+          <dl class="pairs" id="hardware-pairs"></dl>
+        </section>
+
+        <!-- What is mounted: left and right, as you face the machine. -->
+        <section class="block" id="toolhead-block">
+          <h2>Toolhead</h2>
+          <div class="carriage" id="carriage"></div>
+        </section>
+
+        <!-- The spares, as plain boxes: no pictures, to keep the panel short. -->
+        <section class="block" id="bay-block">
+          <h2>Tool bay</h2>
+          <div class="bay" id="bay"></div>
+        </section>
+
+        <hr>
+
+        <section class="block" id="ams-block">
+          <h2>AMS</h2>
+          <div id="ams-units"></div>
+        </section>
+
+        <section class="block" id="hms-block">
+          <!-- The heading only earns its height when there is actually something under it. -->
+          <h2 id="hms-heading" hidden>Warnings</h2>
+          <div id="hms-list"></div>
+        </section>
+
+        <section class="block" id="lights-block">
+          <h2>Lights</h2>
+          <ul class="lights" id="lights-list"></ul>
+        </section>
+      </aside>
+    </div>
+  </section>
+</main>
+
+<dialog id="history" aria-label="Recent prints">
+  <div class="dialog-head">
+    <h2>Recent prints</h2>
+    <button id="history-close" class="ghost">Close</button>
+  </div>
+  <div id="history-body"></div>
+</dialog>
+
+<script src="/vendor/hls.js"></script>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,939 @@
+// Two jobs. One: poll what the printer is doing (/api/status, from its MQTT) and show it. Two:
+// play the camera while — and only while — a job is on the bed, because the server serves the
+// stream only then. The camera is dialled on demand, so the first playlist request can 404 for a
+// couple of seconds, and the printer can drop the connection at any time: the rest is retry and
+// live-edge chasing.
+
+const SRC = '/cam/index.m3u8';
+
+// An opaque id for this tab, so the server can count who is watching. sessionStorage, not
+// local: it belongs to this tab and this visit, and goes when the tab does.
+const VIEWER_ID = (() => {
+  const key = 'print.viewer';
+  let id = sessionStorage.getItem(key);
+  if (!id) {
+    id = (crypto.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`);
+    sessionStorage.setItem(key, id);
+  }
+  return id;
+})();
+const STATUS_POLL_MS = 3000;
+
+const video = document.getElementById('video');
+const frameEl = document.querySelector('.frame');
+const overlay = document.getElementById('overlay');
+const overlayText = document.getElementById('overlay-text');
+const retryBtn = document.getElementById('retry');
+const badge = document.getElementById('status');
+const statusText = document.getElementById('status-text');
+const watchers = document.getElementById('watchers');
+const liveBtn = document.getElementById('live');
+const fullscreenBtn = document.getElementById('fullscreen');
+
+let hls = null;
+let attempt = 0;
+let retryTimer = null;
+// Whether the camera is meant to be running at all — set by the job gate near the bottom.
+let streaming = false;
+
+const LABELS = {
+  live: 'Live',
+  connecting: 'Connecting',
+  paused: 'Paused',
+  idle: 'Camera off',
+  error: 'Off air',
+};
+
+function setState(state, message) {
+  badge.dataset.state = state;
+  // Drives where the plate picture sits: filling the frame until there is video to show.
+  frameEl.toggleAttribute('data-live', state === 'live');
+  statusText.textContent = LABELS[state];
+  if (state === 'live') {
+    overlay.hidden = true;
+    return;
+  }
+  overlay.hidden = false;
+  overlay.dataset.state = state;
+  overlayText.textContent = message || '';
+  retryBtn.hidden = state === 'connecting';
+  retryBtn.textContent = state === 'paused' ? 'Watch' : 'Try again';
+}
+
+// Autoplay is blocked often enough (Safari, iOS low-power mode, a browser that has never been
+// given permission) that it needs a way out: a button, rather than a frozen first frame under a
+// spinner that never stops.
+function tryPlay() {
+  video.play().catch(() => {
+    if (badge.dataset.state !== 'live') setState('paused', 'Ready — the browser is waiting for a tap.');
+  });
+}
+
+// Back off a little each time, but never so far that a printer coming back takes ages to show.
+function scheduleRetry(message) {
+  if (!streaming) return; // the job ended; the gate decides when to come back
+  attempt++;
+  const wait = Math.min(1500 * attempt, 8000);
+  setState(attempt > 2 ? 'error' : 'connecting', message);
+  if (attempt > 2) {
+    overlayText.textContent = `${message} Retrying…`;
+    retryBtn.hidden = true;
+  }
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(start, wait);
+}
+
+function teardown() {
+  clearTimeout(retryTimer);
+  if (hls) {
+    hls.destroy();
+    hls = null;
+  }
+}
+
+function goLive() {
+  if (hls) {
+    hls.startLoad(-1);
+    if (hls.liveSyncPosition != null) video.currentTime = hls.liveSyncPosition;
+  } else if (video.seekable.length) {
+    video.currentTime = video.seekable.end(video.seekable.length - 1);
+  }
+  tryPlay();
+}
+
+function start() {
+  teardown();
+  setState('connecting', attempt === 0 ? 'Waking the camera…' : 'Reaching the printer…');
+
+  // Safari (and iOS, where MSE is off) plays HLS in the <video> itself.
+  const native = video.canPlayType('application/vnd.apple.mpegurl');
+  if (!window.Hls?.isSupported() && native) {
+    video.src = SRC;
+    tryPlay();
+    return;
+  }
+
+  if (!window.Hls?.isSupported()) {
+    setState('error', 'This browser cannot play the stream.');
+    retryBtn.hidden = true;
+    return;
+  }
+
+  hls = new Hls({
+    // Stay near the live edge: three segments back, and catch up gently if we drift.
+    liveSyncDurationCount: 3,
+    liveMaxLatencyDurationCount: 10,
+    maxLiveSyncPlaybackRate: 1.5,
+    manifestLoadingMaxRetry: 2,
+    manifestLoadingRetryDelay: 1000,
+    levelLoadingMaxRetry: 4,
+    fragLoadingMaxRetry: 4,
+    backBufferLength: 30,
+  });
+
+  hls.on(Hls.Events.MANIFEST_PARSED, tryPlay);
+
+  hls.on(Hls.Events.ERROR, (_evt, data) => {
+    if (!data.fatal) return;
+    switch (data.type) {
+      case Hls.ErrorTypes.NETWORK_ERROR:
+        // 404 while mediamtx is still dialling the printer, or the printer went away.
+        scheduleRetry('The camera is not answering.');
+        break;
+      case Hls.ErrorTypes.MEDIA_ERROR:
+        hls.recoverMediaError();
+        break;
+      default:
+        scheduleRetry('The stream stopped.');
+    }
+  });
+
+  hls.loadSource(SRC);
+  hls.attachMedia(video);
+}
+
+// The stream knows its own size; take the frame's shape from it rather than assuming.
+video.addEventListener('loadedmetadata', () => {
+  const { videoWidth: w, videoHeight: h } = video;
+  if (!w || !h) return;
+  const ratio = w / h;
+  if (Math.abs(ratio - CAMERA_RATIO) < 0.001) return;
+  CAMERA_RATIO = ratio;
+  document.documentElement.style.setProperty('--cam-ar', ratio.toFixed(4));
+  fitToWindow();
+});
+
+// The picture is live once frames are actually arriving.
+video.addEventListener('playing', () => {
+  attempt = 0;
+  setState('live');
+});
+video.addEventListener('waiting', () => {
+  if (badge.dataset.state === 'live') statusText.textContent = 'Buffering';
+});
+// Ignored while the camera is deliberately off: clearing the <video> fires an error of its own.
+video.addEventListener('error', () => {
+  if (streaming) scheduleRetry('The stream stopped.');
+});
+
+// Coming back to the tab after a while leaves us far behind; jump forward rather than play
+// several minutes of old print.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && badge.dataset.state === 'live') goLive();
+});
+
+retryBtn.addEventListener('click', () => {
+  // Blocked autoplay only needs the tap it was waiting for; a real failure needs a fresh start.
+  if (badge.dataset.state === 'paused') return tryPlay();
+  attempt = 0;
+  start();
+});
+liveBtn.addEventListener('click', goLive);
+
+fullscreenBtn.addEventListener('click', () => {
+  const frame = document.querySelector('.frame');
+  if (document.fullscreenElement) document.exitFullscreen();
+  else if (frame.requestFullscreen) frame.requestFullscreen().catch(() => {});
+  else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen(); // iPhone
+});
+
+// The page takes its name from wherever it is being served, so a copy of this deployed for
+// another printer carries the right title without anybody editing it.
+(() => {
+  const host = location.hostname || 'print';
+  const [first, ...rest] = host.split('.');
+  document.getElementById('brand-name').textContent = first;
+  document.getElementById('brand-rest').textContent = rest.length ? `.${rest.join('.')}` : '';
+  document.title = host;
+})();
+
+// ---------------------------------------------------------------- the printer's own report
+
+const panel = document.getElementById('status-panel');
+const progress = document.getElementById('progress');
+const progressFill = document.getElementById('progress-fill');
+const jobName = document.getElementById('job-name');
+const jobEta = document.getElementById('job-eta');
+const out = {
+  percent: document.getElementById('r-percent'),
+  speed: document.getElementById('r-speed'),
+  elapsed: document.getElementById('r-elapsed'),
+  layer: document.getElementById('r-layer'),
+  nozzle: document.getElementById('r-nozzle'),
+  bed: document.getElementById('r-bed'),
+  chamber: document.getElementById('r-chamber'),
+};
+
+// What the printer calls each state, in words.
+const STATE_WORDS = {
+  IDLE: 'Idle',
+  PREPARE: 'Getting ready',
+  RUNNING: 'Printing',
+  PAUSE: 'Paused',
+  FINISH: 'Finished',
+  FAILED: 'Failed',
+  SLICING: 'Slicing',
+};
+
+function temp(t) {
+  if (t?.now == null) return '—';
+  return t.target ? `${Math.round(t.now)}° → ${Math.round(t.target)}°` : `${Math.round(t.now)}°`;
+}
+
+// 837 minutes reads better as 13h 57m.
+function duration(mins) {
+  if (mins == null || mins <= 0) return null;
+  const h = Math.floor(mins / 60);
+  const m = Math.round(mins % 60);
+  return h ? `${h}h ${m}m` : `${m}m`;
+}
+
+// …and better still with the clock time it lands on: "8:17am 29/11/26". Worked out from the
+// viewer's own clock, so it reads in their timezone, and recomputed on every poll — the
+// printer's estimate moves about, so the finish time moves with it.
+const pad2 = (n) => String(n).padStart(2, '0');
+
+// "8:17am 29/11/26" for any moment, past or future.
+function clockTime(when) {
+  const d = when instanceof Date ? when : new Date(when);
+  if (Number.isNaN(d.getTime())) return null;
+  const suffix = d.getHours() < 12 ? 'am' : 'pm';
+  const hour = d.getHours() % 12 || 12;
+  const date = `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${String(d.getFullYear()).slice(-2)}`;
+  return `${hour}:${pad2(d.getMinutes())}${suffix} ${date}`;
+}
+
+function finishesAt(mins) {
+  if (mins == null || mins <= 0) return null;
+  return clockTime(Date.now() + mins * 60_000);
+}
+
+// ---------------------------------------------------------------- the side panel
+
+const side = document.getElementById('side');
+const printerModel = document.getElementById('printer-model');
+const pFirmware = document.getElementById('p-firmware');
+const pWifi = document.getElementById('p-wifi');
+const hardwareBlock = document.getElementById('hardware-block');
+const hardwarePairs = document.getElementById('hardware-pairs');
+const toolheadBlock = document.getElementById('toolhead-block');
+const bayBlock = document.getElementById('bay-block');
+const carriage = document.getElementById('carriage');
+const bay = document.getElementById('bay');
+const amsBlock = document.getElementById('ams-block');
+const amsUnits = document.getElementById('ams-units');
+const hmsList = document.getElementById('hms-list');
+const hmsHeading = document.getElementById('hms-heading');
+const lightsBlock = document.getElementById('lights-block');
+const lightsList = document.getElementById('lights-list');
+const captionModel = document.getElementById('caption-model');
+const alertLine = document.getElementById('alert');
+const poster = document.getElementById('poster');
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = text;
+  return node;
+}
+
+function fillPairs(dl, pairs) {
+  dl.replaceChildren();
+  for (const { label, value } of pairs) {
+    dl.append(el('dt', null, label), el('dd', null, value));
+  }
+}
+
+// ---------------------------------------------------------------- hotend icons
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+// Two silhouettes, drawn from the side the way the real parts look (user's reference photo,
+// 2026-11-28). Both are 50 tall, so they render the same height side by side, but the standard
+// hotend is deliberately much the wider box — at this size the width is what tells them apart
+// far more than any detail inside them does.
+//   standard  — the H2 hotend: finned heatsink, the square "caution hot" body, a stubby tip.
+//   induction — the tool-changer hotend: a flat bracket, a long thin shaft, a bell and a tip.
+const NOZZLES = {
+  standard: {
+    width: 26,
+    centre: 13,
+    parts: [
+      { rect: [11, 0, 4, 2.5] }, // the plug on top
+      // The heatsink, as the stack of separate fins it actually is — at this size that reads
+      // far better than one block with lines scored across it.
+      { rect: [3, 2.6, 20, 2.7], rx: 0.6 },
+      { rect: [3, 6.2, 20, 2.7], rx: 0.6 },
+      { rect: [3, 9.8, 20, 2.7], rx: 0.6 },
+      { rect: [3, 13.4, 20, 2.7], rx: 0.6 },
+      { rect: [2, 17.6, 22, 15.5], rx: 2 }, // the body that carries the warning label
+      { rect: [8, 33.1, 10, 6] }, // the neck
+      { path: 'M9.6 39.1 H16.4 L13.9 48 H12.1 Z' }, // tip
+    ],
+  },
+  induction: {
+    width: 16,
+    centre: 8,
+    parts: [
+      { rect: [6.5, 0, 3, 2] }, // the knurled screw
+      { rect: [1.5, 2, 13, 5.5], rx: 0.8 }, // the mounting bracket
+      { rect: [3.6, 3.6, 2.6, 2.4], hollow: true }, // two cut-outs, to read as the real comb
+      { rect: [9.8, 3.6, 2.6, 2.4], hollow: true },
+      { rect: [6.2, 7.5, 3.6, 20], rx: 0.6 }, // the long shaft
+      { path: 'M4.2 27.5 H11.8 L10.3 37.5 Q8 41 5.7 37.5 Z' }, // the bell
+      { path: 'M7.2 40 H8.8 L8.35 46 H7.65 Z' }, // tip
+    ],
+  },
+};
+
+function svgEl(name, attrs) {
+  const node = document.createElementNS(SVG_NS, name);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+  return node;
+}
+
+// filamentColour: a CSS colour when the hotend is holding filament, else null.
+// vacant: draw the outline only, for a mount with nothing in it.
+function nozzleIcon(family, filamentColour, vacant) {
+  const spec = NOZZLES[family] || NOZZLES.induction;
+  const svg = svgEl('svg', {
+    viewBox: `0 0 ${spec.width} 50`,
+    fill: 'currentColor',
+    'aria-hidden': 'true',
+    focusable: 'false',
+  });
+
+  for (const part of spec.parts) {
+    let node;
+    if (part.rect) {
+      const [x, y, w, h] = part.rect;
+      node = svgEl('rect', { x, y, width: w, height: h, rx: part.rx ?? 0.5 });
+    } else if (part.line) {
+      const [x1, y1, x2, y2] = part.line;
+      node = svgEl('line', { x1, y1, x2, y2, stroke: '#11151d', 'stroke-width': 1.1 });
+    } else {
+      node = svgEl('path', { d: part.path });
+    }
+    // The bracket cut-outs are punched in the panel colour rather than really cut.
+    if (part.hollow) node.setAttribute('fill', '#11151d');
+    if (vacant) {
+      node.setAttribute('fill', 'none');
+      node.setAttribute('stroke', 'currentColor');
+      node.setAttribute('stroke-width', 1);
+      node.setAttribute('stroke-dasharray', '2 2');
+    }
+    svg.append(node);
+  }
+
+  // The filament itself: a thin line straight down the middle, in the colour that is loaded.
+  // A darker backing line keeps a white or pale filament readable against the metal.
+  if (filamentColour && !vacant) {
+    const x = spec.centre;
+    const bottom = family === 'standard' ? 47 : 45;
+    svg.append(svgEl('line', {
+      x1: x, y1: 3, x2: x, y2: bottom,
+      stroke: '#05060a', 'stroke-width': 3.1, 'stroke-linecap': 'round',
+    }));
+    svg.append(svgEl('line', {
+      x1: x, y1: 3, x2: x, y2: bottom,
+      stroke: filamentColour, 'stroke-width': 1.7, 'stroke-linecap': 'round',
+    }));
+  }
+  return svg;
+}
+
+function printTime(seconds) {
+  if (!seconds) return 'unused';
+  const h = Math.floor(seconds / 3600);
+  const m = Math.round((seconds % 3600) / 60);
+  return h ? `${h}h ${m}m printed` : `${m}m printed`;
+}
+
+// One mounted hotend: its picture, which side it is, and what is in it.
+function toolTile(tool, { label, note, sub }) {
+  const vacant = !tool.present;
+  const node = el('div', `tool${tool.working ? ' working' : ''}${vacant ? ' vacant' : ''}`);
+  node.append(nozzleIcon(tool.family, tool.filament?.colour, vacant));
+  node.append(el('span', 'tool-label', label));
+  if (note) node.append(el('span', 'tool-note', note));
+  node.append(el('span', 'tool-sub', sub));
+  // Everything that won't fit on screen goes in the tooltip.
+  node.title = vacant
+    ? 'Nothing fitted'
+    : [
+        `${tool.label} · position ${tool.position}`,
+        `${tool.type || 'nozzle'} · ${tool.diameter} mm`,
+        tool.filament ? `${tool.filament.material} ${tool.filament.colour || ''}`.trim() : 'no filament',
+        // A standard H2 nozzle has no electronics, so there is nothing to report about it.
+        tool.tracked ? printTime(tool.printSeconds) : 'no serial — not a smart hotend',
+        tool.serial ? `serial ${tool.serial}` : null,
+      ].filter(Boolean).join('\n');
+  return node;
+}
+
+function renderTools(tools) {
+  // The toolhead: drawn, in the order they sit on the machine.
+  carriage.replaceChildren();
+  for (const e of tools.extruders) {
+    carriage.append(
+      toolTile(e, {
+        label: e.side,
+        note: e.label,
+        sub: e.present ? `${e.diameter} mm${e.filament ? ` · ${e.filament.material}` : ''}` : 'Empty',
+      }),
+    );
+  }
+
+  // The bay: boxes, no pictures.
+  bay.replaceChildren();
+  for (const t of tools.bay) {
+    const box = el('div', 'bay-item');
+    box.append(el('span', 'bay-size', `${t.diameter} mm`));
+    const fila = el('span', 'bay-fila');
+    const chip = el('span', `chip${t.filament?.colour ? '' : ' empty'}`);
+    if (t.filament?.colour) chip.style.background = t.filament.colour;
+    fila.append(chip, el('span', null, t.filament?.material || 'empty'));
+    box.append(fila);
+    box.title = [
+      `${t.type || 'nozzle'} · ${t.diameter} mm`,
+      t.filament ? `${t.filament.material} ${t.filament.colour || ''}`.trim() : 'no filament',
+      printTime(t.printSeconds),
+      t.serial ? `serial ${t.serial}` : null,
+    ].filter(Boolean).join('\n');
+    bay.append(box);
+  }
+}
+
+function renderAms(units) {
+  amsUnits.replaceChildren();
+  for (const unit of units) {
+    const box = el('div', 'ams-unit');
+    const head = el('div', 'ams-head');
+    head.append(el('span', null, unit.name || `Unit ${unit.id}`));
+    const bits = [];
+    if (unit.temp != null) bits.push(`${unit.temp.toFixed(1)}°`);
+    if (unit.humidity != null) bits.push(`${Math.round(unit.humidity)}% RH`);
+    head.append(el('span', null, bits.join(' · ')));
+    box.append(head);
+
+    for (const spool of unit.trays) {
+      const row = el('div', `spool${spool.active ? ' active' : ''}`);
+      const chip = el('span', `chip${spool.colour ? '' : ' empty'}`);
+      if (spool.colour) chip.style.background = spool.colour;
+      row.append(chip);
+      row.append(el('span', 'spool-name', spool.material || 'Empty'));
+      row.append(el('span', 'spool-remain', spool.remain == null ? '' : `${spool.remain}%`));
+      box.append(row);
+    }
+    amsUnits.append(box);
+  }
+}
+
+function renderHms(list) {
+  hmsList.replaceChildren();
+  // Nothing wrong is the normal case and says all it needs to in one quiet line; the heading
+  // appears only when there is something to head.
+  hmsHeading.hidden = !list.length;
+  if (!list.length) {
+    hmsList.append(el('span', 'hms-ok', 'No warnings'));
+    return;
+  }
+  for (const h of list) {
+    const a = el('a', 'hms-item');
+    a.href = h.url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    if (h.label) a.append(el('strong', null, h.label));
+    a.append(el('code', null, h.code));
+    hmsList.append(a);
+  }
+}
+
+function renderLights(list) {
+  lightsList.replaceChildren();
+  for (const light of list) {
+    const li = el('li');
+    li.append(el('span', null, light.name));
+    const mode = el('span', 'mode', light.mode);
+    mode.dataset.on = light.mode === 'off' ? 'no' : 'yes';
+    li.append(mode);
+    lightsList.append(li);
+  }
+}
+
+// Everything in the side panel changes rarely — firmware and hardware never, the AMS only when
+// a spool is swapped. Rebuilding it on every three-second poll would churn the DOM for nothing
+// and wipe any text the reader had selected, so it is only redrawn when something differs.
+let lastSide = '';
+
+function renderSide(s) {
+  side.hidden = !s.online;
+  if (side.hidden) return;
+
+  // The Wi-Fi reading moves with every push, so it is written straight out each poll and kept
+  // out of the comparison below — otherwise the panel would rebuild every three seconds anyway.
+  const id = s.printer || {};
+  if (id.model) {
+    printerModel.textContent = id.model;
+    captionModel.textContent = id.model;
+  }
+  pFirmware.replaceChildren(document.createTextNode(id.firmware || '—'));
+  if (s.firmwareUpdate) {
+    const tag = el('span', 'update-badge', 'update');
+    tag.title = `${s.firmwareUpdate} is waiting on the printer`;
+    pFirmware.append(tag);
+  }
+  pWifi.textContent = id.wifi || '—';
+
+  const fingerprint = JSON.stringify([id.model, s.hardware, s.tools, s.ams, s.hms, s.lights]);
+  if (fingerprint === lastSide) return;
+  lastSide = fingerprint;
+
+  hardwareBlock.hidden = !s.hardware?.length;
+  if (!hardwareBlock.hidden) fillPairs(hardwarePairs, s.hardware);
+
+  toolheadBlock.hidden = !s.tools?.extruders?.length;
+  bayBlock.hidden = !s.tools?.bay?.length;
+  if (s.tools) renderTools(s.tools);
+
+  amsBlock.hidden = !s.ams?.length;
+  if (!amsBlock.hidden) renderAms(s.ams);
+
+  renderHms(s.hms || []);
+
+  lightsBlock.hidden = !s.lights?.length;
+  if (!lightsBlock.hidden) renderLights(s.lights);
+}
+
+// ---------------------------------------------------------------- the bottom panel
+
+let posterJob = null;
+
+// The plate's picture, if the printer kept the sliced file where it can be read. Asked for
+// once per job: a miss is the normal case for a cloud print and must not be retried on a loop.
+function updatePoster(s) {
+  const key = s.active ? s.jobKey : null;
+  if (key === posterJob) return;
+  posterJob = key;
+  if (!key) {
+    poster.hidden = true;
+    poster.removeAttribute('src');
+    return;
+  }
+  poster.hidden = true;
+  poster.src = `/api/thumbnail?job=${encodeURIComponent(key)}`;
+}
+poster.addEventListener('load', () => { poster.hidden = false; });
+poster.addEventListener('error', () => { poster.hidden = true; });
+
+function renderStatus(s) {
+  renderSide(s);
+  updatePoster(s);
+
+  // How many pages are open on this, shown beside Live. Hidden until the first count lands so
+  // the pill never flashes a wrong number.
+  const n = s.viewers;
+  watchers.hidden = !n;
+  if (n) {
+    watchers.textContent = String(n);
+    watchers.title = n === 1 ? 'You are the only one watching' : `${n} people watching`;
+  }
+
+  panel.hidden = !s.online || !s.state;
+  if (panel.hidden) return;
+
+  // The job's name is the link where there is somewhere to link to, rather than a separate
+  // line underneath saying the same thing.
+  const title = s.job || STATE_WORDS[s.state] || s.state;
+  if (s.provenance) {
+    const a = el('a', null, title);
+    a.href = s.provenance.url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.title = `Open on ${s.provenance.source}`;
+    jobName.replaceChildren(a);
+  } else {
+    jobName.replaceChildren(document.createTextNode(title));
+  }
+
+  // A warning belongs where the job is, not only in the side panel: a paused print saying
+  // nothing but "Paused" is exactly the moment somebody opened the page for.
+  const warning = (s.hms || [])[0];
+  alertLine.hidden = !warning && !s.errorCode;
+  if (!alertLine.hidden) {
+    alertLine.replaceChildren();
+    const text = warning?.label || (s.state === 'PAUSE' ? 'The printer has stopped and is reporting a fault' : 'The printer is reporting a fault');
+    alertLine.append(el('strong', null, text));
+    const codes = [warning?.code, s.errorCode && `error ${s.errorCode}`].filter(Boolean).join(' · ');
+    if (codes) {
+      if (warning?.url) {
+        const a = el('a', null, codes);
+        a.href = warning.url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        alertLine.append(a);
+      } else {
+        alertLine.append(el('span', null, codes));
+      }
+    }
+  }
+
+  // A paused printer's "time left" stops counting down, so the clock time it implies would be
+  // wrong — the countdown still shows, but without a finish time pinned to it.
+  const left = duration(s.remaining);
+  const ends = s.state === 'PAUSE' ? null : finishesAt(s.remaining);
+  jobEta.textContent = s.active && left
+    ? `${left} left${ends ? ` (${ends})` : ''}`
+    : STATE_WORDS[s.state] || s.state;
+
+  const pct = s.percent ?? 0;
+  progressFill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+  progress.setAttribute('aria-valuenow', String(Math.round(pct)));
+  progress.hidden = !s.active;
+
+  out.percent.textContent = s.percent == null ? '—' : `${Math.round(s.percent)}%`;
+
+  // The speed preset, and the multiplier only when it isn't the plain 100%.
+  out.speed.textContent = s.speed
+    ? s.speed.name + (s.speed.percent && s.speed.percent !== 100 ? ` · ${s.speed.percent}%` : '')
+    : '—';
+
+  // How long it has been going. A "~" marks a start time wound back from the progress rather
+  // than watched from the beginning.
+  const startedAt = s.started?.startedAt;
+  if (s.active && startedAt) {
+    const mins = Math.max(0, Math.round((Date.now() - startedAt) / 60_000));
+    out.elapsed.textContent = (s.started.startEstimated ? '~' : '') + (duration(mins) || '0m');
+    out.elapsed.parentElement.title = `started ${clockTime(startedAt)}`
+      + (s.started.startEstimated ? '\n(worked back from the progress — this print was already running)' : '');
+  } else {
+    out.elapsed.textContent = '—';
+    out.elapsed.parentElement.removeAttribute('title');
+  }
+  out.layer.textContent = s.layers ? `${s.layer ?? 0} / ${s.layers}` : '—';
+  out.nozzle.textContent = temp(s.nozzle);
+  out.bed.textContent = temp(s.bed);
+  out.chamber.textContent = s.chamber == null ? '—' : `${Math.round(s.chamber)}°`;
+
+}
+
+// The camera follows the job: started when one begins, torn down when it ends, so an idle
+// printer is never dialled and never streamed.
+function stopStream(state, message) {
+  streaming = false;
+  teardown();
+  attempt = 0;
+  video.removeAttribute('src');
+  video.load();
+  setState(state, message);
+  retryBtn.hidden = true;
+  liveBtn.disabled = true;
+  fullscreenBtn.disabled = true;
+}
+
+function applyGate(s) {
+  if (s.requireJob === false || s.active) {
+    if (!streaming) {
+      streaming = true;
+      attempt = 0;
+      liveBtn.disabled = false;
+      fullscreenBtn.disabled = false;
+      start();
+    }
+    return;
+  }
+  if (streaming || badge.dataset.state !== 'idle') {
+    stopStream(
+      'idle',
+      s.online
+        ? `Nothing printing — the camera is off. (${STATE_WORDS[s.state] || s.state || 'Idle'})`
+        : 'The printer is not reachable.',
+    );
+  }
+}
+
+async function pollStatus() {
+  try {
+    const res = await fetch(`/api/status?v=${encodeURIComponent(VIEWER_ID)}`, { cache: 'no-store' });
+    if (!res.ok) throw new Error(String(res.status));
+    const s = await res.json();
+    renderStatus(s);
+    applyGate(s);
+    checkFinished(s);
+  } catch {
+    // The page server is down or the network dropped; leave whatever is on screen and try again.
+  }
+  setTimeout(pollStatus, STATUS_POLL_MS);
+}
+
+// ---------------------------------------------------------------- fitting the window
+//
+// On a wide screen the whole page is meant to sit in the window with nothing to scroll, so the
+// camera gets whatever height is left once the job panel and the controls have taken theirs.
+// It can't be done in CSS alone: the column's width comes from the camera's height, and the
+// job panel's height comes back from that width (a long job name wraps), so the two chase each
+// other. Measuring settles it in a couple of passes.
+
+const root = document.documentElement;
+const mainEl = document.querySelector('main');
+const mainCol = document.querySelector('.main-col');
+const headerEl = document.querySelector('.bar');
+// There is no footer any more, but keep the lookup so the measurement below still reads
+// naturally if one ever comes back.
+const footerEl = document.querySelector('footer');
+// The camera's shape. 1680x1080 is this printer's, but it is replaced by whatever the stream
+// actually reports, so another Bambu model (720p on an X1 or P1) gets its own frame rather
+// than black bars. Kept in a CSS variable too, since the layout is sized from it.
+let CAMERA_RATIO = 1680 / 1080;
+// Below this the camera is too small to be worth the trick, and the page is better off
+// scrolling like an ordinary one.
+const MIN_VIDEO_H = 300;
+
+// How much height there is for the viewer, worked out from the window rather than from the
+// laid-out page: the page's own height depends on whether this succeeds, so measuring it here
+// would make the two chase each other.
+function availableHeight() {
+  const body = getComputedStyle(document.body);
+  const padding = parseFloat(body.paddingTop) + parseFloat(body.paddingBottom);
+  const gaps = parseFloat(body.rowGap || '0') * 2; // header→main→footer
+  const chrome = headerEl.offsetHeight + (footerEl?.offsetHeight || 0);
+  // One gap per element that is actually there, not a fixed two.
+  const rows = 1 + (headerEl ? 1 : 0) + (footerEl ? 1 : 0);
+  return window.innerHeight - padding - (gaps / 2) * Math.max(0, rows - 1) - chrome;
+}
+
+function fitToWindow() {
+  if (window.innerWidth <= 1100) {
+    root.classList.remove('fitted');
+    root.style.removeProperty('--video-h');
+    return;
+  }
+
+  let next = 0;
+  for (let pass = 0; pass < 3; pass++) {
+    // Everything in the column that isn't the camera, plus the gaps between.
+    const taken = [...mainCol.children]
+      .filter((child) => child !== frameEl && !child.hidden)
+      .reduce((sum, child) => sum + child.getBoundingClientRect().height, 0);
+    const gaps = parseFloat(getComputedStyle(mainCol).rowGap || '0') * Math.max(0, mainCol.children.length - 1);
+
+    const avail = availableHeight();
+    const byHeight = avail - taken - gaps;
+    // The column can't be wider than what's left beside the side panel either.
+    const sideWidth = side.hidden ? 0 : side.getBoundingClientRect().width + 16;
+    const byWidth = (mainEl.clientWidth - sideWidth) / CAMERA_RATIO;
+
+    next = Math.floor(Math.min(byHeight, byWidth));
+
+    // Too cramped to be worth it: hand the page back to the browser entirely.
+    if (next < MIN_VIDEO_H) {
+      root.classList.remove('fitted');
+      root.style.removeProperty('--video-h');
+      return;
+    }
+
+    // Size the camera to the height either way. The side panel has a natural height of its
+    // own and may still overrun the window; that is worth a few pixels of scrolling rather
+    // than abandoning the measurement and leaving a needlessly small picture.
+    const current = parseFloat(root.style.getPropertyValue('--video-h')) || 0;
+    root.style.setProperty('--video-h', `${next}px`);
+    // Only pin the page shut once everything really is inside the window.
+    root.classList.toggle('fitted', side.scrollHeight <= avail);
+    if (Math.abs(next - current) < 2) break; // settled
+  }
+}
+
+addEventListener('resize', fitToWindow);
+// The panel and the job name change height as the printer reports things, so re-fit when they do.
+new ResizeObserver(fitToWindow).observe(side);
+new ResizeObserver(fitToWindow).observe(panel);
+
+setState('connecting', 'Asking the printer what it is doing…');
+fitToWindow();
+pollStatus();
+
+// ---------------------------------------------------------------- recent prints
+
+const historyDialog = document.getElementById('history');
+const historyBtn = document.getElementById('history-btn');
+const historyClose = document.getElementById('history-close');
+const historyBody = document.getElementById('history-body');
+
+const OUTCOME_WORDS = {
+  finished: 'Finished',
+  failed: 'Failed',
+  stopped: 'Stopped',
+  superseded: 'Replaced',
+};
+
+function renderHistory(prints) {
+  historyBody.replaceChildren();
+  if (!prints.length) {
+    historyBody.append(el('p', 'dim', 'Nothing recorded yet — prints are logged from now on.'));
+    return;
+  }
+  for (const p of prints) {
+    const row = el('div', 'print-row');
+    row.append(el('span', 'print-name', p.name));
+    row.append(el('span', 'print-when', clockTime(p.endedAt) || ''));
+
+    const meta = el('div', 'print-meta');
+    const outcome = el('span', 'outcome', OUTCOME_WORDS[p.outcome] || p.outcome);
+    outcome.dataset.o = p.outcome;
+    meta.append(outcome);
+    // The run time, marked when the start had to be inferred rather than watched.
+    const took = duration(Math.round(p.seconds / 60));
+    if (took) meta.append(el('span', null, `${p.startEstimated ? '~' : ''}${took}`));
+    if (p.startEstimated) meta.append(el('span', null, 'start estimated'));
+    if (p.layers) meta.append(el('span', null, `${p.layers} layers`));
+    if (p.outcome !== 'finished' && p.percent != null) meta.append(el('span', null, `stopped at ${Math.round(p.percent)}%`));
+    if (p.provenance) {
+      const a = el('a', null, p.provenance.source);
+      a.href = p.provenance.url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      meta.append(a);
+    }
+    row.append(meta);
+    historyBody.append(row);
+  }
+}
+
+async function openHistory() {
+  historyBody.replaceChildren(el('p', 'dim', 'Loading…'));
+  historyDialog.showModal();
+  try {
+    const res = await fetch('/api/history', { cache: 'no-store' });
+    const data = await res.json();
+    renderHistory(data.prints || []);
+  } catch {
+    historyBody.replaceChildren(el('p', 'dim', 'Could not read the history.'));
+  }
+}
+
+historyBtn.addEventListener('click', openHistory);
+historyClose.addEventListener('click', () => historyDialog.close());
+// Clicking the backdrop closes it too.
+historyDialog.addEventListener('click', (e) => {
+  if (e.target === historyDialog) historyDialog.close();
+});
+
+// ---------------------------------------------------------------- finish notifications
+//
+// Off unless asked for, and remembered per browser. The phone already gets these from Bambu's
+// own app, so this is only for whichever machine has the page open.
+
+const notifyBtn = document.getElementById('notify');
+const NOTIFY_KEY = 'print.notify';
+let notifyOn = localStorage.getItem(NOTIFY_KEY) === 'on';
+let lastNotifiedKey = null;
+let wasActive = null;
+
+function paintNotifyButton() {
+  const supported = 'Notification' in window;
+  notifyBtn.hidden = !supported;
+  notifyBtn.dataset.on = notifyOn ? 'yes' : 'no';
+  notifyBtn.textContent = notifyOn ? 'Notifying' : 'Notify me';
+  notifyBtn.title = notifyOn
+    ? 'You will be told here when a print finishes. Click to stop.'
+    : 'Be told in this browser when a print finishes';
+}
+
+notifyBtn.addEventListener('click', async () => {
+  if (notifyOn) {
+    notifyOn = false;
+    localStorage.setItem(NOTIFY_KEY, 'off');
+    paintNotifyButton();
+    return;
+  }
+  const permission = await Notification.requestPermission();
+  if (permission !== 'granted') {
+    notifyBtn.title = 'This browser has blocked notifications for the site';
+    return;
+  }
+  notifyOn = true;
+  localStorage.setItem(NOTIFY_KEY, 'on');
+  paintNotifyButton();
+});
+
+// Watches the job gate rather than the state word: the moment a print stops being active is
+// the moment worth telling someone about.
+function checkFinished(s) {
+  const active = !!s.active;
+  if (wasActive === null) { wasActive = active; return; } // first poll: nothing has changed yet
+  if (wasActive && !active && notifyOn && Notification.permission === 'granted') {
+    const key = s.jobKey || 'last';
+    if (key !== lastNotifiedKey) {
+      lastNotifiedKey = key;
+      const word = s.state === 'FAILED' ? 'failed' : 'finished';
+      new Notification(`Print ${word}`, {
+        body: s.job || 'The printer has stopped.',
+        icon: '/icon.svg',
+        tag: 'print-finished',
+      });
+    }
+  }
+  wasActive = active;
+}
+
+paintNotifyButton();

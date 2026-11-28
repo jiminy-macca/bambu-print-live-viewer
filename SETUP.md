@@ -1,0 +1,107 @@
+# Deploying this for another printer
+
+A live camera page for a Bambu Lab printer on your own network: the chamber camera, what the
+printer is doing, its spools and hotends, and a history of what it has printed. Nothing is sent
+to Bambu's cloud and nothing is sent to the printer — it only ever reads.
+
+`README.md` is the reference for how it all works and why. This file is just how to stand it up.
+
+## What you need
+
+- A machine on the same network as the printer, with **Docker**. It does not need to be
+  powerful: nothing is transcoded, and the whole thing idles at almost nothing.
+- The printer in **LAN-only mode** with the live view enabled, so port 322 is open.
+- About ten minutes.
+
+## 1. Collect four values from the printer
+
+**IP address** — on the printer: Settings → WLAN. Give it a DHCP reservation on your router
+while you are there, or you will be editing this again later.
+
+**Access code** — the same screen, "Access Code". Eight characters.
+
+**Serial and certificate fingerprint** — both come from the printer's own TLS certificate, so
+read them straight off it rather than hunting through menus:
+
+```sh
+openssl s_client -connect <printer-ip>:322 </dev/null 2>/dev/null \
+  | sed -n '/BEGIN/,/END/p' > /tmp/printer.crt
+
+openssl x509 -in /tmp/printer.crt -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':'
+openssl x509 -in /tmp/printer.crt -noout -subject     # CN=<serial>
+```
+
+The fingerprint is needed because the printer's certificate names its serial rather than its
+IP, so ordinary verification can never pass. Pinning the fingerprint is the honest way round
+that — better than turning verification off, and it is good for ten years.
+
+## 2. Put the files somewhere and fill in the environment
+
+```sh
+git clone https://github.com/jiminy-macca/bambu-print-live-viewer.git
+cd bambu-print-live-viewer
+
+cp .env.example .env
+chmod 600 .env          # it holds the access code
+$EDITOR .env
+```
+
+Anywhere will do — the bind mounts are relative to the compose file, so there are no paths to
+edit. The print history and cached plate pictures land in `./data` beside the code.
+
+Two exceptions, both set in `.env`:
+
+- **Portainer's web editor** keeps the pasted compose file in a directory of its own, so a
+  relative path resolves there rather than at your checkout. Set `CODE_PATH` to wherever the
+  files actually are, and `DATA_PATH` alongside it.
+- **Keeping the history out of the checkout**, so re-cloning or `git clean` cannot take it
+  with them: set `DATA_PATH=/srv/printdata` (or wherever), and create that directory first.
+
+## 3. Start it
+
+```sh
+cd /srv/print && docker compose up -d
+docker compose logs -f web      # "connected to <ip>" means the printer link is up
+curl -s localhost:3400/healthz
+```
+
+The page is on `http://localhost:3400`, published on the loopback interface only. To reach it
+from elsewhere on your LAN, change the ports line in `docker-compose.yml` from
+`127.0.0.1:3400:3400` to `3400:3400`.
+
+**There is no sign-in.** Anyone who can reach the page can watch the printer. Put it behind a
+tunnel, a reverse proxy or your VPN before exposing it to the internet.
+
+## 4. Check it over
+
+| Symptom | Cause |
+|---|---|
+| "The printer is not reachable" | wrong access code, or the printer is not in LAN mode |
+| Picture never starts | `docker compose logs cam` — usually a stale certificate fingerprint |
+| Camera off, printer idle | working as intended; set `CAMERA_REQUIRES_JOB=false` to watch anyway |
+| No details, picture fine | `docker compose logs web` — the MQTT side is separate from the camera |
+
+## Things that assume an H2-series printer
+
+Everything below has a sensible fallback, so a different model still works — it just might
+label something oddly. All of it is in `web/printer.js`.
+
+- **`EXTRUDERS`** maps extruder position to a side and a hotend shape: position 1 is the left
+  extruder with a standard H2 nozzle, position 0 the right with an induction one. A
+  single-extruder printer (X1, P1, A1) simply reports one, and the second tile will be absent.
+- **`AMS_NAMES`** turns the module codes `n3f` and `n3s` into "AMS 2 Pro" and "AMS HT".
+  Anything else falls back to "Unit \<n\>", which is correct if unexciting.
+- **The HMS wiki link** points at `/en/h2/`. Other models have their own section — change the
+  URL in `#hms()` if yours does.
+- **`PRINTER_MODEL`** in `.env` is only a label; it is not read from the printer, because the
+  printer does not say which model it is in any usable way.
+- **The camera's shape** is *not* assumed. The page reads the stream's real dimensions and
+  fits the frame to them, so a 720p camera gets a 720p-shaped frame rather than black bars.
+
+## What will not work on every printer
+
+- **The plate picture** needs the print to have been started **from the SD card**. FTPS only
+  exposes the card, and a cloud job's file lives in internal storage where it cannot be
+  reached. Cloud prints simply show no picture.
+- **The warning labels** are a short table of HMS codes that have been seen and checked against
+  the wiki. Anything else shows its code and links out, which is still useful.

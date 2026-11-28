@@ -1,0 +1,88 @@
+# A Bambu Lab printer's chamber camera and status on a page, as ONE Docker/Portainer stack.
+#
+# Portainer: Stacks → Add stack → name "print" → Web editor → paste this file. Under
+# "Environment variables" (Advanced mode, one per line) add:
+#   BAMBU_IP=192.168.1.50
+#   BAMBU_ACCESS_CODE=<the 8-character code on the printer: Settings → WLAN → Access Code>
+#   BAMBU_CERT_SHA256=<the printer's certificate fingerprint; see README>
+#   BAMBU_SERIAL=<the printer's serial; it is the CN of that certificate>
+#   CODE_PATH=/srv/print        where this checkout lives on the host
+#   DATA_PATH=/srv/printdata     where the history and cached pictures are kept
+# → Deploy. On the box itself all of these live in .env beside this file (mode 600, git-ignored).
+#
+# CODE_PATH and DATA_PATH default to this file's own directory, so a plain
+# `docker compose up -d` from a fresh clone needs neither of them. Portainer's web editor is
+# the exception: it keeps the pasted file in a directory of its own, so a relative path would
+# resolve there instead of at your checkout. Set both explicitly for a Portainer stack.
+#
+# Two containers on their own internal "print" network:
+#   cam  — mediamtx, pulls rtsps://…@<printer>:322 and repackages it as HLS. No transcoding:
+#          the printer already sends H.264, so this costs almost no CPU. Not published.
+#   web  — the page, and the only thing the browser talks to. Published on 127.0.0.1:3400 for
+#          the Cloudflare Tunnel (cloudflared in /srv/infra, host networking). Add the public
+#          hostname (e.g. print.example.com) → http://localhost:3400 at your tunnel/proxy.
+#
+# The code is mounted from the host, so a change to web/public/* is live on the next page load
+# and a change to web/server.js needs only `docker restart print-web`. Changing mediamtx.yml
+# needs `docker restart print-cam`.
+#
+# The printer's access code never reaches the browser: it only ever appears in the cam
+# container's stream URL, on the LAN.
+
+services:
+  cam:
+    image: bluenviron/mediamtx:1.21.4-ffmpeg
+    container_name: print-cam
+    restart: unless-stopped
+    volumes:
+      - ${CODE_PATH:-.}/mediamtx.yml:/mediamtx.yml:ro
+    environment:
+      # Overrides the (deliberately empty) source of the "h2c" path in mediamtx.yml, so the
+      # access code stays out of the config file.
+      MTX_PATHS_H2C_SOURCE: rtsps://bblp:${BAMBU_ACCESS_CODE}@${BAMBU_IP}:322/streaming/live/1
+      # The printer's certificate names its serial, not its IP, so it is pinned by fingerprint
+      # instead of verified the usual way. README → "If the picture stops" to re-read it.
+      MTX_PATHS_H2C_SOURCEFINGERPRINT: ${BAMBU_CERT_SHA256}
+    networks: [print]
+    mem_limit: 256m
+    stop_grace_period: 5s
+
+  web:
+    image: node:24-alpine
+    container_name: print-web
+    working_dir: /app
+    command: node server.js
+    restart: unless-stopped
+    volumes:
+      - ${CODE_PATH:-.}/web:/app:ro
+      # The print history and cached plate pictures. Keep this somewhere outside the checkout
+      # (DATA_PATH) if you want it to survive re-cloning; ./data is fine otherwise.
+      - ${DATA_PATH:-./data}:/data
+    ports:
+      # 127.0.0.1 only: the tunnel reaches it, the LAN doesn't.
+      - "127.0.0.1:3400:3400"
+    environment:
+      PORT: "3400"
+      CAM_HOST: cam
+      CAM_PORT: "8888"
+      CAM_PATH: h2c
+      NODE_OPTIONS: --max-old-space-size=96
+      # The printer's own MQTT (port 8883): job, progress, temperatures. Same access code and
+      # same certificate as the camera.
+      BAMBU_IP: ${BAMBU_IP}
+      BAMBU_ACCESS_CODE: ${BAMBU_ACCESS_CODE}
+      BAMBU_CERT_SHA256: ${BAMBU_CERT_SHA256}
+      BAMBU_SERIAL: ${BAMBU_SERIAL}
+      PRINTER_MODEL: ${PRINTER_MODEL:-Bambu Lab H2C}
+      # Where the print history is kept inside the container; DATA_PATH is the host side.
+      DATA_DIR: /data
+      # Serve the camera only while a job is on the bed. "false" streams an idle printer too.
+      CAMERA_REQUIRES_JOB: ${CAMERA_REQUIRES_JOB:-true}
+    depends_on: [cam]
+    networks: [print]
+    mem_limit: 128m
+    stop_grace_period: 5s
+
+networks:
+  print:
+    name: print

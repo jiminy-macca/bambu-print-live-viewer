@@ -1,0 +1,56 @@
+# mediamtx — pulls the H2C's LAN camera and repackages it as HLS.
+#
+# The printer already sends H.264, so nothing is transcoded: mediamtx just re-wraps the frames
+# into fMP4 segments. That costs almost no CPU (a transcode would cost a core).
+#
+# Only the HLS server is switched on, and it is never published to the host — the web container
+# reaches it over the internal "print" network and proxies it to the browser. The printer's
+# access code lives in the stream URL, which comes from the environment
+# (MTX_PATHS_H2C_SOURCE in docker-compose.yml), never from this file.
+
+logLevel: info
+
+# Everything we don't serve.
+api: false
+metrics: false
+pprof: false
+playback: false
+rtsp: false
+rtmp: false
+webrtc: false
+srt: false
+moq: false
+
+# HLS, on the internal network only.
+hls: true
+hlsAddress: :8888
+hlsEncryption: false
+hlsAllowOrigins: ["*"]
+# fmp4 rather than lowLatency: the stream goes out through a Cloudflare Tunnel, which buffers the
+# chunked, blocking requests that low-latency HLS depends on. fmp4 gives about 3-5 seconds of
+# delay and is reliable everywhere. (See README: "Lower latency".)
+hlsVariant: fmp4
+hlsSegmentCount: 7
+hlsSegmentDuration: 1s
+hlsPartDuration: 200ms
+hlsSegmentMaxSize: 50M
+# Don't hold the stream open when nobody is watching.
+hlsAlwaysRemux: false
+
+paths:
+  h2c:
+    # Overridden by MTX_PATHS_H2C_SOURCE in docker-compose.yml, which holds the access code:
+    #   rtsps://bblp:<access code>@<printer>:322/streaming/live/1
+    # "publisher" is only the placeholder that keeps this entry a real object — mediamtx panics
+    # on a null one when it merges the environment over it. If the variable is missing the page
+    # simply reports the camera isn't answering.
+    source: publisher
+    # The printer's certificate is its own, signed by Bambu's device CA and naming the serial
+    # rather than the IP, so ordinary verification can't work. Its SHA-256 fingerprint is pinned
+    # instead, from MTX_PATHS_H2C_SOURCEFINGERPRINT (BAMBU_CERT_SHA256). See README to re-read it.
+    sourceFingerprint:
+    # The H2C only serves one camera connection at a time, so hold it open between viewers for a
+    # moment rather than re-dialling for each one.
+    sourceOnDemand: true
+    sourceOnDemandStartTimeout: 15s
+    sourceOnDemandCloseAfter: 20s

@@ -1,0 +1,29 @@
+# Packaged release — rebuilt from the tree, no reason to version it
+*.zip
+
+# Secrets. The access code lives here; it must never be committed.
+**/.env
+.env
+
+# Runtime data: print history and cached plate pictures
+**/printdata/
+**/thumbs/
+**/data/
+*.db
+*.sqlite
+
+# Dependencies (nothing here needs them, but a stray install shouldn't land in git)
+**/node_modules/
+
+# Logs and scratch
+*.log
+*.tmp
+*.bak
+
+# Editors and operating systems
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db

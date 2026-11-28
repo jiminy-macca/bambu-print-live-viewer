@@ -1,0 +1,611 @@
+/* The printer camera page — one page, one camera. Dark, with a hot-end orange
+   in place of its gold. */
+:root {
+  --bg: #0c0e12;
+  --bg-2: #151922;
+  --panel: #161a22;
+  --panel-2: #1c212b;
+  --border: #2a303c;
+  --text: #ece9e2;
+  --muted: #8f96aa;
+  --accent: #ff9a3c;
+  --accent-ink: #2a1502;
+  /* The camera's aspect ratio. Replaced by the script once the stream reports its real
+     size, so a printer with a different camera (720p on an X1/P1) still fits its frame. */
+  --cam-ar: 1.5556;
+  --live: #4ade80;
+  --bad: #f87171;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  /* Wide enough for the two columns, the whole thing is built to fit the window exactly: the
+     script gives the camera whatever height is left over, so the page never scrolls. Narrow
+     screens stack and scroll as normal. */
+  padding: clamp(0.75rem, 2vw, 1.5rem);
+  background: radial-gradient(ellipse at top, var(--bg-2), var(--bg) 70%) fixed;
+  background-color: var(--bg);
+  color: var(--text);
+  font: 15px/1.5 system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+.dim { color: var(--muted); font-weight: 400; }
+
+/* ---------------------------------------------------------------- top bar */
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+.brand { display: flex; align-items: center; gap: 0.6rem; min-width: 0; }
+/* A nozzle laying down a line. */
+.mark {
+  width: 1.6rem; height: 1.6rem; flex: none;
+  background: var(--accent);
+  clip-path: polygon(20% 0, 80% 0, 80% 55%, 55% 100%, 45% 100%, 20% 55%);
+  box-shadow: 0 0 1.5rem rgb(255 154 60 / 0.35);
+}
+h1 {
+  margin: 0;
+  font-size: clamp(1.05rem, 3.5vw, 1.35rem);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+.badge {
+  display: inline-flex; align-items: center; gap: 0.5rem;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  border-radius: 999px;
+  padding: 0.3rem 0.8rem 0.3rem 0.65rem;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.badge .dot {
+  width: 0.55rem; height: 0.55rem; border-radius: 50%;
+  background: var(--muted);
+  flex: none;
+}
+.badge[data-state="live"] { color: var(--text); border-color: #27543a; }
+.badge[data-state="live"] .dot { background: var(--live); animation: pulse 2s ease-in-out infinite; }
+.badge[data-state="error"] { color: var(--bad); border-color: #5b2427; }
+.badge[data-state="error"] .dot { background: var(--bad); }
+.badge[data-state="connecting"] .dot { background: var(--accent); animation: pulse 1.1s ease-in-out infinite; }
+.badge[data-state="idle"] .dot { background: var(--muted); }
+.badge[data-state="paused"] .dot { background: var(--accent); }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) { .badge .dot { animation: none !important; } }
+
+/* ---------------------------------------------------------------- the picture */
+
+main { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 0; }
+
+/* Everything on screen at once, nothing to scroll: the script sizes the camera to whatever
+   height is left and adds .fitted once it knows the whole page will go in. On a window too
+   short for that it leaves the class off and the page scrolls like any other. */
+html.fitted, html.fitted body { height: 100svh; }
+html.fitted body { overflow: hidden; }
+html.fitted .side { max-height: 100%; overflow-y: auto; }
+
+/* The tight-window rules live at the very end of this file: a media query adds no specificity,
+   so put before .side's own declarations they would simply lose the cascade to them. */
+.stage { width: 100%; display: flex; flex-direction: column; gap: 0.75rem; }
+
+/* The picture with the printer's details offset beside it. The left column is sized to the
+   camera, so the job panel and the controls beneath line up with the picture exactly rather
+   than running the whole width of the page. */
+.viewer {
+  display: grid;
+  grid-template-columns: auto 19rem;
+  gap: 1rem;
+  align-items: start;
+  justify-content: center;
+}
+.main-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+  /* --video-h is set by the script to whatever height is left once the rest of the page has
+     been measured; the width follows from the camera's own aspect ratio. The fallback only has to
+     hold for the instant before the first measurement.
+     This width is deliberately definite, with no min(100%, …) in it: the grid column is
+     auto-sized, so a percentage here would be treated as auto while the column is measured,
+     and the column would end up as wide as the longest job name instead of the camera. The
+     script does the clamping against the available width instead. */
+  width: calc(var(--video-h, 58svh) * var(--cam-ar));
+}
+/* …and nothing inside may push it wider. */
+.main-col > * { min-width: 0; max-width: 100%; }
+
+.frame {
+  position: relative;
+  /* Tied to the camera's own shape, so there are never black pillars down the sides. */
+  aspect-ratio: var(--cam-ar);
+  width: 100%;
+  background: #05060a;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 1.5rem 3rem rgb(0 0 0 / 0.45);
+}
+video {
+  width: 100%; height: 100%;
+  display: block;
+  object-fit: contain;
+  background: #05060a;
+}
+
+.overlay {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.9rem;
+  background: rgb(5 6 10 / 0.82);
+  backdrop-filter: blur(2px);
+  text-align: center;
+  padding: 1rem;
+  transition: opacity 0.25s ease;
+}
+.overlay[hidden] { display: none; }
+.overlay p { margin: 0; color: var(--muted); max-width: 32ch; }
+.spinner {
+  width: 2rem; height: 2rem;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+.overlay:not([data-state="connecting"]) .spinner { display: none; }
+
+/* The same nozzle as the wordmark, large and nearly out, so an idle printer isn't a black hole. */
+.idle-mark { display: none; }
+.overlay[data-state="idle"] .idle-mark {
+  display: block;
+  width: 3.5rem; height: 3.5rem;
+  background: var(--accent);
+  opacity: 0.16;
+  clip-path: polygon(20% 0, 80% 0, 80% 55%, 55% 100%, 45% 100%, 20% 55%);
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
+
+/* ---------------------------------------------------------------- the side panel */
+
+.side {
+  border: 1px solid var(--border);
+  background: var(--panel);
+  border-radius: 12px;
+  /* Tight on purpose: every rem here is height the camera doesn't get, and whether the whole
+     page fits a 1080p window at all comes down to this panel's total height. */
+  padding: 0.7rem 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  font-size: 0.84rem;
+  /* Left to grow past the picture: with the tool bay in it the panel is often taller, and a
+     scrollbar inside the column hides the lights and warnings behind a shrug of a scroll. The
+     page scrolls instead, which at least shows there is more. */
+}
+.side[hidden] { display: none; }
+/* The break James asked for, between the fixed facts about the machine and the live ones. */
+.side hr { width: 100%; height: 1px; border: 0; background: #39414f; margin: 0.15rem 0; }
+
+.block { display: flex; flex-direction: column; gap: 0.4rem; }
+.block[hidden] { display: none; }
+.block h2 {
+  margin: 0;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+  font-weight: 600;
+}
+/* The printer's own name leads the panel, so it reads larger than the other headings. */
+#printer-model { font-size: 0.95rem; text-transform: none; letter-spacing: 0; color: var(--text); font-weight: 700; }
+
+.pairs { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 0.2rem 0.75rem; }
+.pairs dt { color: var(--muted); }
+.pairs dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+/* The toolhead: the two mounted hotends, drawn, left and right as you face the machine. */
+
+.carriage {
+  line-height: 1.3;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 0.5rem 0.4rem 0.4rem;
+  background: #11151d;
+}
+
+/* The bay: plain boxes, no pictures. They are spares — the bore and what is loaded in them is
+   all that is worth knowing, and five drawings cost more height than the panel can spare. */
+.bay { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.3rem; }
+.bay-item {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 0.25rem 0.45rem;
+  background: #11151d;
+  min-width: 0;
+}
+.bay-size { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bay-fila {
+  margin-left: auto;
+  display: flex; align-items: center; gap: 0.3rem;
+  color: var(--muted); font-size: 0.78rem; min-width: 0;
+}
+.bay-fila .chip { width: 0.8rem; height: 0.8rem; border-radius: 3px; }
+.bay-fila span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.tool {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15rem;
+  padding: 0.3rem 0.15rem;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  text-align: center;
+  min-width: 0;
+}
+/* The hotend that is up to temperature and printing. */
+.tool.working { border-color: #4a3a1c; background: #1d1708; }
+.tool.vacant { opacity: 0.45; }
+
+.tool svg { display: block; height: 2.5rem; width: auto; color: #9aa3b5; }
+.tool.working svg { color: var(--text); }
+
+.tool-label { font-size: 0.82rem; font-weight: 700; overflow-wrap: anywhere; }
+.tool-note { font-size: 0.7rem; color: var(--muted); }
+.tool-sub { font-size: 0.72rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.tool.working .tool-sub { color: var(--accent); }
+
+/* AMS: one row per spool, the colour as a chip. */
+.ams-unit + .ams-unit { margin-top: 0.6rem; }
+.ams-head {
+  display: flex; justify-content: space-between; gap: 0.5rem;
+  color: var(--muted); font-size: 0.78rem; margin-bottom: 0.3rem;
+}
+.spool {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.12rem 0.35rem;
+  border-radius: 7px;
+  border: 1px solid transparent;
+}
+/* The spool actually feeding the nozzle. */
+.spool.active { border-color: #4a3a1c; background: #1d1708; }
+.spool.active .spool-name::after { content: ' · feeding'; color: var(--accent); font-weight: 600; }
+.chip {
+  width: 1.05rem; height: 1.05rem; border-radius: 4px;
+  border: 1px solid rgb(255 255 255 / 0.22);
+  flex: none;
+}
+.chip.empty { background: repeating-linear-gradient(135deg, #1c212b, #1c212b 3px, #252b37 3px, #252b37 6px); }
+.spool-name { overflow-wrap: anywhere; }
+.spool-remain { color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* HMS warnings. Nothing wrong is the normal case, so it reads quietly. */
+.hms-ok { color: var(--muted); }
+.hms-item {
+  display: block;
+  border: 1px solid #5b4410;
+  background: #2a1f06;
+  color: var(--text);
+  border-radius: 7px;
+  padding: 0.3rem 0.5rem;
+  font-variant-numeric: tabular-nums;
+  text-decoration: none;
+}
+.hms-item + .hms-item { margin-top: 0.3rem; }
+.hms-item:hover { border-color: var(--accent); }
+.hms-item code { font-size: 0.82rem; }
+
+.lights { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 0.1rem; }
+.lights li { display: flex; justify-content: space-between; gap: 0.5rem; }
+.lights .mode { color: var(--muted); }
+.lights .mode[data-on="yes"] { color: var(--accent); }
+
+/* ---------------------------------------------------------------- what the printer says */
+
+.status {
+  border: 1px solid var(--border);
+  background: var(--panel);
+  border-radius: 12px;
+  padding: 0.85rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+.status[hidden] { display: none; }
+
+.job { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
+.job-name {
+  font-weight: 600;
+  /* Job names are file names: long, and full of underscores. Let them wrap rather than run off. */
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.job-eta { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* The job's name doubles as its link: still a title, but visibly clickable. */
+.job-name a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.job-name a:hover { color: var(--accent); }
+
+.progress {
+  height: 0.5rem;
+  border-radius: 999px;
+  background: #0f1218;
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.progress-fill {
+  height: 100%;
+  width: 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ff7a1c, var(--accent));
+  transition: width 0.6s ease;
+}
+@media (prefers-reduced-motion: reduce) { .progress-fill { transition: none; } }
+
+.readouts {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(5.5rem, 1fr));
+  gap: 0.5rem 1rem;
+}
+.readouts div { display: flex; flex-direction: column; gap: 0.1rem; min-width: 0; }
+.readouts dt { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.readouts dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 600; }
+
+/* ---------------------------------------------------------------- controls */
+
+.controls {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 0.75rem 1rem; flex-wrap: wrap;
+}
+.caption { display: flex; flex-direction: column; line-height: 1.3; }
+.caption strong { font-weight: 600; }
+.caption .dim { font-size: 0.85rem; }
+.buttons { display: flex; gap: 0.5rem; }
+
+button {
+  font: inherit; color: inherit;
+  cursor: pointer;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  border-radius: 9px;
+  padding: 0.4rem 0.9rem;
+  min-height: 2.2rem;
+}
+button:hover { border-color: #3a4252; background: #222835; }
+button:disabled { opacity: 0.45; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 700; }
+button.primary:hover { background: #ffb067; }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+footer { text-align: center; font-size: 0.85rem; }
+
+@media (max-width: 560px) {
+  .controls { justify-content: center; text-align: center; }
+  .caption { align-items: center; }
+  /* The name gets its own line; squeezed beside the countdown it breaks mid-word. */
+  .job { flex-direction: column; align-items: stretch; gap: 0.1rem; }
+  .job-eta { text-align: left; }
+  /* Two by two, rather than four buttons each wrapping their own label. */
+  .buttons { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
+  .buttons button { white-space: nowrap; }
+}
+
+
+/* ---------------------------------------------------------------- the live pill, on the picture */
+
+/* It sits in the top-left of the stream itself rather than up in the page header. */
+.frame .badge {
+  position: absolute;
+  top: 0.6rem;
+  left: 0.6rem;
+  z-index: 2;
+  background: rgb(5 6 10 / 0.72);
+  backdrop-filter: blur(4px);
+  border-color: rgb(255 255 255 / 0.14);
+}
+/* Above the overlay's dimming, so it still reads while the camera is off or connecting. */
+.overlay { z-index: 1; }
+
+/* ---------------------------------------------------------------- recent prints */
+
+dialog#history {
+  width: min(44rem, calc(100vw - 2rem));
+  max-height: min(80svh, 44rem);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--text);
+  padding: 0;
+  overflow: hidden;
+}
+dialog#history::backdrop { background: rgb(0 0 0 / 0.6); }
+.dialog-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  padding: 0.85rem 1rem;
+  border-bottom: 1px solid var(--border);
+}
+.dialog-head h2 { margin: 0; font-size: 1rem; }
+#history-body { padding: 0.5rem 1rem 1rem; overflow-y: auto; max-height: calc(80svh - 4rem); }
+
+.print-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.15rem 1rem;
+  padding: 0.6rem 0;
+  border-bottom: 1px solid #222835;
+}
+.print-row:last-child { border-bottom: 0; }
+.print-name { font-weight: 600; overflow-wrap: anywhere; }
+.print-when { color: var(--muted); font-size: 0.85rem; white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
+.print-meta { grid-column: 1 / -1; color: var(--muted); font-size: 0.85rem; display: flex; flex-wrap: wrap; gap: 0.15rem 0.6rem; }
+.print-meta a { color: var(--accent); }
+.outcome { font-weight: 600; }
+.outcome[data-o="finished"] { color: var(--live); }
+.outcome[data-o="failed"] { color: var(--bad); }
+.outcome[data-o="stopped"], .outcome[data-o="superseded"] { color: var(--accent); }
+
+/* An update waiting on the printer. */
+.update-badge {
+  display: inline-block;
+  margin-left: 0.35rem;
+  padding: 0 0.3rem;
+  border-radius: 4px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+button#notify[data-on="yes"] { border-color: #27543a; color: var(--live); }
+
+
+/* A fault, said where the job is. */
+.alert {
+  margin: -0.2rem 0 0;
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.15rem 0.6rem;
+  border-left: 3px solid var(--accent);
+  padding: 0.3rem 0 0.3rem 0.6rem;
+  font-size: 0.9rem;
+}
+.alert[hidden] { display: none; }
+.alert strong { color: var(--accent); }
+.alert a, .alert span { color: var(--muted); font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+.hms-item strong { display: block; color: var(--accent); margin-bottom: 0.1rem; }
+
+
+/* The plate's picture. Anchored to the top-right corner and sized by one variable, so going
+   from "filling the frame while the stream loads" to "tucked in the corner" is one width
+   transition, and it shrinks towards its resting place rather than jumping there. */
+.poster {
+  position: absolute;
+  top: 0.6rem;
+  right: 0.6rem;
+  z-index: 1;
+  width: var(--poster-w, 22%);
+  max-height: calc(100% - 1.2rem);
+  object-fit: contain;
+  border-radius: 8px;
+  background: #05060a;
+  transition: width 0.45s ease, opacity 0.3s ease;
+}
+.poster[hidden] { display: none; }
+/* While the camera is still coming up it has the whole frame. */
+.frame:not([data-live]) .poster { --poster-w: calc(100% - 1.2rem); }
+/* Once there is live video it is a reference picture, not the subject. */
+.frame[data-live] .poster {
+  --poster-w: 20%;
+  border: 1px solid rgb(255 255 255 / 0.18);
+  box-shadow: 0 0.4rem 1rem rgb(0 0 0 / 0.5);
+  opacity: 0.9;
+}
+.frame[data-live] .poster:hover { opacity: 1; }
+/* The spinner and its text sit over the picture, so the scrim lifts to let it through. */
+.frame:not([data-live]) .overlay:has(~ .poster:not([hidden])),
+.overlay.with-poster { background: linear-gradient(to top, rgb(5 6 10 / 0.9), rgb(5 6 10 / 0.25) 45%); }
+.overlay { z-index: 2; }
+.frame .badge { z-index: 3; }
+
+@media (prefers-reduced-motion: reduce) { .poster { transition: none; } }
+
+
+/* How many pages are open, tucked onto the end of the Live pill. */
+.watchers {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding-left: 0.5rem;
+  margin-left: 0.1rem;
+  border-left: 1px solid rgb(255 255 255 / 0.18);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.watchers[hidden] { display: none; }
+/* A pair of eyes, drawn rather than fetched: no icon font, no extra request. */
+.watchers::before {
+  content: '';
+  width: 0.85rem; height: 0.85rem;
+  background: currentColor;
+  /* An eye outline with a pupil, as one path. */
+  mask: center / contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23fff' d='M12 5C6.5 5 2.2 9.1 1 12c1.2 2.9 5.5 7 11 7s9.8-4.1 11-7c-1.2-2.9-5.5-7-11-7Zm0 12a5 5 0 1 1 0-10 5 5 0 0 1 0 10Zm0-2.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z'/%3E%3C/svg%3E");
+}
+.badge[data-state="live"] .watchers { color: var(--text); }
+
+/* ---------------------------------------------------------------- stacked layout
+
+   Below this width the two columns become one. These rules have to live down here, after the
+   plain .frame and .main-col declarations: a media query adds no specificity, so placed up
+   with the layout they would lose the cascade and quietly do nothing. */
+@media (max-width: 1100px) {
+  /* Stacked. .main-col stops being a box of its own so the camera can stick to the top of the
+     whole page rather than only to its own column — the details scroll under it. */
+  .viewer { grid-template-columns: minmax(0, 1fr); }
+  .main-col { display: contents; }
+
+  .frame {
+    /* Capped by height as well as width, or a phone held sideways gets a camera taller than
+       the screen and you have to scroll to see the bottom of the picture. */
+    width: min(100%, calc(72svh * var(--cam-ar)));
+    position: sticky;
+    top: 0.4rem;
+    z-index: 5;
+  }
+}
+
+
+/* A phone or small tablet held sideways is all width and no height. Stacking there wastes
+   most of the screen and leaves nothing to scroll the details into, so the two columns come
+   back — narrower, with the panel scrolling on its own. */
+@media (max-width: 1100px) and (min-width: 760px) and (max-height: 560px) {
+  .viewer { grid-template-columns: minmax(0, 1fr) 17rem; }
+  /* A box of its own again, and sized by the grid rather than by --video-h, which the script
+     leaves unset at these widths. */
+  .main-col { display: flex; width: auto; }
+  /* Kept sticky — which also keeps it the containing block for the Live pill; "static" here
+     sets the pill loose onto the page. Sized so the job panel below it still fits the screen
+     rather than pushing the picture off the top. */
+  .frame { width: min(100%, calc(70svh * var(--cam-ar))); }
+  .side { max-height: calc(100svh - 1.6rem); overflow-y: auto; }
+}
+
+/* ---------------------------------------------------------------- tight windows
+
+   On a shorter window the panel gives up a little type size and padding rather than making
+   the whole page scroll — worth roughly 70px, which decides whether a 1080p screen (or a 4K
+   one scaled to 200%) fits. A 4K display at 100% or 150% never reaches this and keeps the
+   larger text. These must stay last in the file: a media query adds no specificity, so placed
+   any earlier they would lose to the plain .side rules above. */
+@media (min-width: 1101px) and (max-height: 1200px) {
+  body { gap: 0.6rem; padding-block: 0.8rem; }
+  .side { font-size: 0.78rem; gap: 0.5rem; padding: 0.6rem 0.8rem; }
+  .tool svg { height: 2.1rem; }
+  .carriage { padding: 0.4rem 0.3rem 0.3rem; }
+}
