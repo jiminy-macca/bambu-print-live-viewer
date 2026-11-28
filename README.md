@@ -7,9 +7,6 @@ it's there. Nothing is sent to the cloud, and nothing is ever sent to the printe
 **New here? Start with [SETUP.md](SETUP.md).** This file is the reference for how it works and
 why it is built the way it is.
 
-Runs on the host it runs on, beside the games but entirely separate from them
-— its own folder, its own stack, its own network. Nothing here touches `/srv/games`.
-
 ## How it works
 
 ```
@@ -17,7 +14,7 @@ Runs on the host it runs on, beside the games but entirely separate from them
 H2C 192.168.1.50 ────┤                                                 ├─▶ print-web (node)
       LAN only        └─ mqtts:8883 ───────────────────────────────────┘      127.0.0.1:3400
                                    job, progress, temperatures                       │
-                                                                        Cloudflare Tunnel
+                                                                     tunnel / proxy
                                                                                      ▼
                                                                    print.example.com
 ```
@@ -31,8 +28,8 @@ state about once a second. The same access code and the same certificate open bo
   frames are just re-wrapped into fMP4 segments. That costs almost no CPU — a transcode would
   cost a core. Not published to the host; only `print-web` can reach it.
 - **`print-web`** — the page, and the only thing a browser ever talks to. Plain `node:http`, no
-  dependencies, same shape as the games hub. It serves the page, proxies the HLS stream and
-  holds the one MQTT link that every viewer shares, so the **access code never leaves the box**
+  dependencies and no install step. It serves the page, proxies the HLS stream and
+  holds the one MQTT link that every viewer shares, so the **access code never leaves the host**
   and there is no CORS to arrange.
 
 Latency on the picture is about **3–5 seconds**, which is the price of HLS through a tunnel (see
@@ -199,10 +196,10 @@ each fails harmlessly:
    map to fatal/serious/common is not, so the page shows the code rather than inventing a
    seriousness for it.
 3. **Which hotend is which family, and which side it is on.** Neither is in the data — `type`
-   (`HS00`/`HS01`) tracks the bore, not the family, and nothing says left from right. Both come
-   from the user (2026-11-28): **position 1 is the left extruder** and carries a standard H2
-   nozzle, **position 0 is the right one** and carries an induction nozzle, as does the whole
-   bay. It all lives in `EXTRUDERS` in `printer.js`, which also sets the order they are drawn
+   (`HS00`/`HS01`) tracks the bore, not the family, and nothing says left from right. Both were
+   confirmed by hand against the printer: **position 1 is the left extruder** and carries a
+   standard H2 nozzle, **position 0 is the right one** and carries an induction nozzle, as
+   does the whole bay. It all lives in `EXTRUDERS` in `printer.js`, which also sets the order they are drawn
    in. Nothing else depends on it.
    The bay draws **only the positions that are occupied**, so it shows five, not a fixed six.
 4. **Which spool is feeding, on a single-slot AMS.** `ams.tray_now` is a global slot number:
@@ -234,7 +231,7 @@ clears when the print is resumed; the HMS warning persists until acknowledged.
    stable. **The serial in that CN is also `BAMBU_SERIAL`**, which the MQTT topics need.
 2. **mediamtx hands each viewer a session cookie** (`hlsSession`) and refuses later requests
    without it. The proxy in `web/server.js` is therefore cookie-transparent, and strips `Secure`
-   from the cookie when the page itself came over plain HTTP (testing on the box) so the browser
+   from the cookie when the page itself came over plain HTTP (testing on the host) so the browser
    keeps it. It also always sends the `?cookieCheck=1` that mediamtx would otherwise 302 for.
 3. **A path in `mediamtx.yml` may not be empty.** mediamtx panics with
    `reflect.Value.Addr of unaddressable value` when it merges environment variables over a null
@@ -314,7 +311,7 @@ Work down this list; each step is independent of the ones below it.
 1. **Is a job actually running?** By default an idle printer shows no picture, on purpose.
    `curl -s localhost:3400/api/status` says what the printer reports.
 2. **Is the printer in LAN-only mode with live view on?** Cloud mode closes port 322. Check from
-   the box: `timeout 3 bash -c 'echo > /dev/tcp/192.168.1.50/322' && echo open`.
+   the host: `timeout 3 bash -c 'echo > /dev/tcp/192.168.1.50/322' && echo open`.
 3. **Is Bambu Studio watching?** The H2C serves one camera connection at a time.
 4. **`docker logs print-cam`** (picture) and **`docker logs print-web`** (status) name the real
    fault. The two that matter:
@@ -322,7 +319,7 @@ Work down this list; each step is independent of the ones below it.
      stale (below).
    - `bad username or password` → the access code changed. It changes whenever the printer's
      network settings are reset.
-5. **The certificate fingerprint and serial.** Re-read both on the box, put them in
+5. **The certificate fingerprint and serial.** Re-read both on the host, put them in
    `BAMBU_CERT_SHA256` and `BAMBU_SERIAL` (and the Portainer stack variables), then restart:
 
    ```sh
@@ -345,7 +342,7 @@ Work down this list; each step is independent of the ones below it.
 - **Lower latency.** mediamtx can do low-latency HLS (`hlsVariant: lowLatency`, about 1 second)
   and WebRTC (sub-second). Neither suits this setup as it stands: low-latency HLS depends on
   chunked, blocking responses that the Cloudflare Tunnel buffers, and WebRTC wants UDP straight
-  to the box, which an HTTP tunnel can't carry. Both would work fine for a viewer on the LAN.
+  to the host, which an HTTP tunnel can't carry. Both would work fine for a viewer on the LAN.
 - **The page polls `/api/status` every 3 seconds** rather than holding a socket open. It is one
   small request and it survives anything the tunnel does to long-lived connections.
 - **Nothing is read back to the printer.** The MQTT link only subscribes and asks for a dump; it
