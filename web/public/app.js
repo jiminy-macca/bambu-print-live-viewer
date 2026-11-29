@@ -214,7 +214,7 @@ const progress = document.getElementById('progress');
 const progressFill = document.getElementById('progress-fill');
 const jobName = document.getElementById('job-name');
 const jobEta = document.getElementById('job-eta');
-const stageLine = document.getElementById('stage');
+const stageLine = document.getElementById('job-stage');
 
 // Short duration for the stage tooltip. Stages run from a second to several minutes.
 function fmtStageTime(seconds) {

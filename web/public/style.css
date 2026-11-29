@@ -373,8 +373,12 @@ video {
 
 /* What the printer is busy with inside the job. Only present during the stages that are not
    plain printing, so it adds no height to a running print. The dot borrows the accent so the
-   line reads as live rather than as another static label. */
-.stage {
+   line reads as live rather than as another static label.
+
+   Named job-stage, not stage: .stage is already the outer layout section that holds the
+   picture, the job panel and the controls, and sharing the name put this rule's font-size,
+   nowrap and ::before dot onto all of it. */
+.job-stage {
   margin: 0;
   display: flex;
   align-items: center;
@@ -382,8 +386,17 @@ video {
   min-width: 0;
   font-size: 0.85rem;
   color: var(--text);
+  /* A long stage name must not widen the panel — it is the camera that sets the width. */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.stage::before {
+/* Needed because the display rule above would otherwise beat the browser's own
+   [hidden] { display: none } — an author rule wins over the user-agent one whatever the
+   specificity. Every other element here that uses the hidden attribute carries the same
+   companion for that reason. */
+.job-stage[hidden] { display: none; }
+.job-stage::before {
   content: '';
   flex: none;
   width: 0.45rem;
@@ -392,10 +405,8 @@ video {
   background: var(--accent);
   animation: stage-pulse 1.8s ease-in-out infinite;
 }
-/* A long stage name must not widen the panel — it is the camera that sets the width. */
-.stage { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @keyframes stage-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
-@media (prefers-reduced-motion: reduce) { .stage::before { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .job-stage::before { animation: none; } }
 
 .readouts {
   margin: 0;
