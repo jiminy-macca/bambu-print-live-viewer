@@ -214,6 +214,16 @@ const progress = document.getElementById('progress');
 const progressFill = document.getElementById('progress-fill');
 const jobName = document.getElementById('job-name');
 const jobEta = document.getElementById('job-eta');
+const stageLine = document.getElementById('stage');
+
+// Short duration for the stage tooltip. Stages run from a second to several minutes.
+function fmtStageTime(seconds) {
+  if (seconds == null) return '—';
+  if (seconds < 60) return `${seconds}s`;
+  const m = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return rest ? `${m}m ${rest}s` : `${m}m`;
+}
 const out = {
   percent: document.getElementById('r-percent'),
   speed: document.getElementById('r-speed'),
@@ -652,6 +662,34 @@ function renderStatus(s) {
   progress.hidden = !s.active;
 
   out.percent.textContent = s.percent == null ? '—' : `${Math.round(s.percent)}%`;
+
+  // The stage the job is in. Code 0 is plain printing, which the progress bar already says,
+  // so the line is hidden for it and the layout keeps its height. Anything else — levelling,
+  // calibration, a filament change — is worth a word, with the rest of the plan on hover.
+  const st = s.stage;
+  if (!st || st.code === 0 || !s.active) {
+    stageLine.hidden = true;
+    stageLine.textContent = '';
+    stageLine.removeAttribute('title');
+  } else {
+    stageLine.hidden = false;
+    stageLine.textContent = st.step && st.steps
+      ? `${st.name} · step ${st.step} of ${st.steps}`
+      : st.name;
+    // The whole sequence on hover: what it has been through (with how long each took, since
+    // some pass in a second) and what is left. The server latches the former, because polling
+    // this page every few seconds is nowhere near fast enough to catch them all.
+    const parts = [];
+    if (st.seen?.length > 1) {
+      const done = st.seen.slice(0, -1);
+      parts.push('Done:\n' + done.map((d) => `· ${d.name} (${fmtStageTime(d.seconds)})`).join('\n'));
+    }
+    if (st.upcoming?.length) {
+      parts.push('Still to come:\n' + st.upcoming.map((u) => `· ${u.name}`).join('\n'));
+    }
+    if (parts.length) stageLine.title = parts.join('\n\n');
+    else stageLine.removeAttribute('title');
+  }
 
   // The speed preset, and the multiplier only when it isn't the plain 100%.
   out.speed.textContent = s.speed

@@ -2,9 +2,9 @@
 //
 // Serves the static page and proxies the HLS stream from mediamtx (the "cam" service), which
 // pulls the H2C's LAN camera over RTSPS. The browser only ever talks to this server, so the
-// printer's access code never leaves the box and nothing needs CORS.
+// printer's access code never leaves the host and nothing needs CORS.
 //
-// No dependencies: plain node:http, same as the games hub.
+// No dependencies: plain node:http.
 
 import http from 'node:http';
 import fs from 'node:fs';
@@ -15,7 +15,7 @@ import { Printer } from './printer.js';
 import { JobLog, historyPath } from './jobs.js';
 import { Thumbnails } from './thumbnail.js';
 
-export const VERSION = '0.11';
+export const VERSION = '0.12';
 
 const PORT = Number(process.env.PORT || 3400);
 // Where mediamtx serves HLS, and the path name inside it.
@@ -171,7 +171,7 @@ function proxyCam(req, res, urlPath) {
       const setCookie = up.headers['set-cookie'];
       if (setCookie) {
         // mediamtx marks its cookie Secure/SameSite=None, which a browser drops when the page
-        // came over plain HTTP (testing on the box, or over the LAN). Through the tunnel the
+        // came over plain HTTP (testing on the host, or over the LAN). Through a tunnel the
         // page is HTTPS and the flags are kept as they are.
         headers['Set-Cookie'] = https
           ? setCookie

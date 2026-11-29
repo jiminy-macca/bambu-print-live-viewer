@@ -53,6 +53,9 @@
         <div class="progress" id="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100">
           <div class="progress-fill" id="progress-fill"></div>
         </div>
+        <!-- What the printer is busy with inside the job: levelling, calibration, a filament
+             change. Hidden while it is simply laying plastic down, so it costs no height then. -->
+        <p class="stage" id="stage" hidden></p>
         <dl class="readouts">
           <div><dt>Progress</dt><dd id="r-percent">—</dd></div>
           <div><dt>Speed</dt><dd id="r-speed">—</dd></div>

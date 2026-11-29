@@ -16,6 +16,97 @@ const ACTIVE_STATES = new Set(['PREPARE', 'RUNNING', 'PAUSE', 'SLICING']);
 
 const RECONNECT_DELAYS = [2000, 5000, 10000, 30000];
 
+// What the printer is doing inside a job, beyond the coarse gcode_state. stg_cur is the current
+// one and stg is the whole planned sequence for this job, so the page can show what is still to
+// come. The names are Bambu Studio's own, from get_stage_string() in DeviceManager.cpp, so they
+// match the wording on the printer's screen and in Handy.
+//
+// Codes above 77 exist on the H2C that Bambu Studio does not list yet (79 shows up first in a
+// start sequence with calibration enabled), so an unknown code falls back to its number rather
+// than being dropped.
+const STAGE_NAMES = {
+  0: 'Printing',
+  1: 'Auto bed levelling',
+  2: 'Heatbed preheating',
+  3: 'Vibration compensation',
+  4: 'Changing filament',
+  5: 'M400 pause',
+  6: 'Paused — filament ran out',
+  7: 'Heating nozzle',
+  8: 'Calibrating dynamic flow',
+  9: 'Scanning bed surface',
+  10: 'Inspecting first layer',
+  11: 'Identifying build plate type',
+  12: 'Calibrating micro lidar',
+  13: 'Homing toolhead',
+  14: 'Cleaning nozzle tip',
+  15: 'Checking extruder temperature',
+  16: 'Paused by the user',
+  17: 'Paused — front cover fell off',
+  18: 'Calibrating micro lidar',
+  19: 'Calibrating flow ratio',
+  20: 'Paused — nozzle temperature malfunction',
+  21: 'Paused — heatbed temperature malfunction',
+  22: 'Filament unloading',
+  23: 'Paused — step loss',
+  24: 'Filament loading',
+  25: 'Motor noise cancellation',
+  26: 'Paused — AMS offline',
+  27: 'Paused — heatbreak fan too slow',
+  28: 'Paused — chamber temperature control problem',
+  29: 'Cooling chamber',
+  30: 'Paused — G-code inserted by user',
+  31: 'Motor noise showoff',
+  32: 'Paused — nozzle clumping',
+  33: 'Paused — cutter error',
+  34: 'Paused — first layer error',
+  35: 'Paused — nozzle clog',
+  36: 'Measuring motion precision',
+  37: 'Enhancing motion precision',
+  38: 'Measuring motion accuracy',
+  39: 'Nozzle offset calibration',
+  40: 'High temperature auto bed levelling',
+  41: 'Checking quick release lever',
+  42: 'Checking door and upper cover',
+  43: 'Laser calibration',
+  44: 'Checking platform',
+  45: 'Confirming birds-eye camera location',
+  46: 'Calibrating birds-eye camera',
+  47: 'Auto bed levelling — phase 1',
+  48: 'Auto bed levelling — phase 2',
+  49: 'Heating chamber',
+  50: 'Adjusting heatbed temperature',
+  51: 'Printing calibration lines',
+  52: 'Checking material',
+  53: 'Live view camera calibration',
+  54: 'Waiting for heatbed to reach temperature',
+  55: 'Checking material position',
+  56: 'Cutting module offset calibration',
+  57: 'Measuring surface',
+  58: 'Thermal preconditioning for first layer',
+  59: 'Homing blade holder',
+  60: 'Calibrating camera offset',
+  61: 'Calibrating blade holder position',
+  62: 'Hotend pick and place test',
+  63: 'Waiting for chamber temperature to equalise',
+  64: 'Preparing hotend',
+  65: 'Calibrating nozzle clumping detection position',
+  66: 'Purifying the chamber air',
+  67: 'Measuring rotary attachment',
+  68: 'Toolhead moving above the purge chute',
+  69: 'Cooling down the nozzle',
+  70: 'Toolhead moving to the centre of the heatbed',
+  71: 'Active arc fitting',
+  72: 'Hotend type detection',
+  73: 'Build plate alignment detection',
+  74: 'Heatbed surface foreign object detection',
+  75: 'Heatbed underside foreign object detection',
+  76: 'Pre-extrusion before printing',
+  77: 'Preparing AMS',
+};
+
+const stageName = (code) => STAGE_NAMES[code] || `Stage ${code}`;
+
 // The light nodes the printer reports, in the order they are worth reading.
 const LIGHT_NAMES = {
   chamber_light: 'Chamber',
@@ -41,6 +132,12 @@ export class Printer {
   #timer = null;
   #stopped = false;
   #lastMessage = 0;
+  // Stages seen for the job now on the bed, in the order they happened. The printer flicks
+  // through some of them in a single push — nozzle offset calibration was over in a second on
+  // 2026-11-29 — so a page polling every few seconds would miss them. This link sees every
+  // push, so it latches them here and the page reads the whole list.
+  #stagesSeen = [];
+  #stagesJob = null;
   #lastError = null;
 
   constructor({ host, accessCode, serial, fingerprint, model }) {
@@ -104,6 +201,7 @@ export class Printer {
       // objects the page reads, and they arrive whole.
       this.#raw = { ...this.#raw, ...msg.print };
       if (msg.print.device) this.#raw.device = { ...(this.#raw.device || {}), ...msg.print.device };
+      this.#noteStage();
     });
 
     client.on('close', (err) => {
@@ -351,6 +449,71 @@ export class Printer {
     return `${hex.slice(0, 4)}_${hex.slice(4)}`;
   }
 
+  // Temperatures under print.device are packed: the target in the high 16 bits, the current
+  // reading in the low 16. At idle the target is 0, so the value looks like a plain temperature
+  // and the packing is easy to miss — print.device.ctc.info.temp reads 31 with the chamber
+  // heater off, but 11141156 (target 170, now 36) is what a heating nozzle looks like.
+  // Verified live on an H2C, 2026-11-29.
+  #packedTemp(value) {
+    const raw = this.#num(value);
+    if (raw == null) return { now: null, target: null };
+    if (raw < 0) return { now: null, target: null };
+    const now = raw & 0xffff;
+    const target = raw >>> 16;
+    return { now, target: target || null };
+  }
+
+  // Called on every push, so no stage is missed however briefly it is set.
+  #noteStage() {
+    const job = String(this.#raw.job_id || this.#raw.subtask_id || this.#raw.task_id || '') || null;
+    // A new job starts a fresh list. Losing it on reconnect is fine: the alternative is showing
+    // the previous job's stages against this one.
+    if (job !== this.#stagesJob) {
+      this.#stagesJob = job;
+      this.#stagesSeen = [];
+    }
+    const code = this.#num(this.#raw.stg_cur);
+    if (code == null || code < 0) return;
+    const last = this.#stagesSeen[this.#stagesSeen.length - 1];
+    if (last && last.code === code) return;
+    if (last) last.until = Date.now();
+    this.#stagesSeen.push({ code, at: Date.now(), until: null });
+    // A job cannot plausibly go through more than this; the cap stops a flapping stage from
+    // growing the list without bound.
+    if (this.#stagesSeen.length > 120) this.#stagesSeen.shift();
+  }
+
+  // Where the job is in its start-up and printing sequence. stg_cur is -1 between jobs.
+  // stg is the whole plan for this job in order, so slicing it at the current stage gives
+  // what is still to come — which is the useful part while the printer grinds through
+  // calibration for several minutes before anything is laid down.
+  #stage() {
+    const code = this.#num(this.#raw.stg_cur);
+    if (code == null || code < 0) return null;
+
+    const planned = Array.isArray(this.#raw.stg)
+      ? this.#raw.stg.filter((v) => Number.isInteger(v))
+      : [];
+    const at = planned.indexOf(code);
+    const upcoming = at >= 0 ? planned.slice(at + 1) : [];
+
+    return {
+      code,
+      name: stageName(code),
+      // Null rather than 0 so the page can tell "no plan reported" from "nothing left".
+      step: at >= 0 ? at + 1 : null,
+      steps: planned.length || null,
+      upcoming: upcoming.map((c) => ({ code: c, name: stageName(c) })),
+      // Every stage this job has actually been through, including the ones too brief for the
+      // page to have caught by polling. Seconds, so the page need not do the arithmetic.
+      seen: this.#stagesSeen.map((e) => ({
+        code: e.code,
+        name: stageName(e.code),
+        seconds: Math.round(((e.until ?? Date.now()) - e.at) / 1000),
+      })),
+    };
+  }
+
   // The four speed presets the printer offers. spd_mag is the percentage it works out to.
   #speed() {
     const names = { 1: 'Silent', 2: 'Standard', 3: 'Sport', 4: 'Ludicrous' };
@@ -416,13 +579,14 @@ export class Printer {
       bed: { now: this.#num(p.bed_temper), target: this.#num(p.bed_target_temper) },
       // The H2 reports the chamber under device.ctc ("chamber temperature control"); older
       // models used print.chamber_temper.
-      chamber: this.#num(p.device?.ctc?.info?.temp) ?? this.#num(p.chamber_temper),
+      chamber: this.#packedTemp(p.device?.ctc?.info?.temp).now ?? this.#num(p.chamber_temper),
       // What identifies this particular job, so a start time can be pinned to it and it can be
       // told apart from the next one. All three of these carry the same value on this printer;
       // the fallbacks are in case a firmware drops one.
       jobKey: String(p.job_id || p.subtask_id || p.task_id || '') || null,
       // Which plate of the project is printing, for picking the right picture out of the 3mf.
       plate: this.#num(p.plate_idx) ?? this.#num(p.plate_id) ?? 1,
+      stage: this.#stage(),
       speed: this.#speed(),
       firmwareUpdate: this.#firmwareUpdate(),
       error: this.#num(p.print_error) || 0,

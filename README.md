@@ -149,8 +149,9 @@ the gantry sits rather than over the plate.
 
 ### What the printer reports
 
-Read live off the printer on 2026-11-28; `/api/status` is this, normalised, with `null` for
-anything missing rather than a guess:
+Read live off the printer on 2026-11-28, and the stage fields during a print with calibration
+enabled on 2026-11-29; `/api/status` is this, normalised, with `null` for anything missing
+rather than a guess:
 
 | Page | MQTT field |
 |---|---|
@@ -158,9 +159,10 @@ anything missing rather than a guess:
 | job name | `print.subtask_name` |
 | progress | `print.mc_percent`, `print.mc_remaining_time` (minutes) |
 | layer | `print.layer_num` / `print.total_layer_num` |
+| print stage | `print.stg_cur` is the current one (`-1` between jobs) and `print.stg[]` is the whole plan for the job, in order. Names are Bambu Studio's own — see below |
 | nozzle | `print.nozzle_temper` / `print.nozzle_target_temper` |
 | bed | `print.bed_temper` / `print.bed_target_temper` |
-| chamber | `print.device.ctc.info.temp` — **the H2's own spot**; older models use `print.chamber_temper` |
+| chamber | `print.device.ctc.info.temp` — **the H2's own spot**; older models use `print.chamber_temper`. **Packed**, see below |
 | firmware | `info.module[]` where `name == "ota"` → `sw_ver`. **Not in the status push** — it needs the separate `get_version` request |
 | Wi-Fi | `print.wifi_signal` |
 | hardware fitted | `print.nozzle_type` / `nozzle_diameter`, `device.extruder.info[]`, `device.plate.cur_id`, `ams.ams[]`, `ipcam.resolution`, and `device.fire_ext` / `device.fourth_axis` (listed only when `connect_flag` is set) |
@@ -183,6 +185,62 @@ on its own; updates are merged rather than replaced in case a firmware ever send
 
 The model name is **not** read from MQTT — `device.type` is just `1`, and the serial prefix
 isn't a mapping worth guessing at. It comes from `PRINTER_MODEL` instead.
+
+### Print stages, and why the page does not poll for them
+
+`gcode_state` only says `PREPARE` or `RUNNING`. What the printer is *actually* doing inside that
+— levelling, calibrating, changing filament — is `print.stg_cur`, and `print.stg[]` is the whole
+sequence planned for the job. The names in `STAGE_NAMES` are Bambu Studio's own, lifted from
+`get_stage_string()` in `src/slic3r/GUI/DeviceManager.cpp`, so the page matches the wording on
+the printer's screen and in Handy rather than inventing its own.
+
+That table covers 0–77. **The H2C reports codes above that** — 79 led the plan on a job with
+nozzle offset calibration enabled — so an unknown code falls back to `Stage <n>` instead of
+being dropped.
+
+Two things make this harder than reading a field:
+
+- **Stages can last one second.** On an observed start sequence, "waiting for heatbed to reach
+  temperature" and "nozzle offset calibration" were each set for a single push. A page polling
+  every three seconds will miss them completely. So the MQTT link — which sees every push, about
+  one a second — **latches each stage as it happens** into `stage.seen`, with how long it held.
+  The page reads that list rather than trying to catch stages itself.
+- **Planned stages can be skipped.** Code 79 was first in `stg[]` and never became `stg_cur` at
+  all. So `stg[]` is a plan, not a promise, and `step N of M` is honest about position in the
+  plan rather than claiming every step runs.
+
+An observed H2C start sequence, from hitting print to the first layer: **6m 44s**, none of
+which is printing. Worth knowing, because for the first tenth of an hour a job shows 0% done
+and 0 layers while the printer is in fact busy — which is the whole reason this is on the page:
+
+| | stage | held |
+|---|---|---|
+| 29 | Cooling chamber | 3s |
+| 13 | Homing toolhead | 39s |
+| 74 | Heatbed surface foreign object detection | 1m 18s |
+| 72 | Hotend type detection | 10s |
+| 4 | Changing filament | 40s |
+| 54 | Waiting for heatbed to reach temperature | 1s |
+| 39 | Nozzle offset calibration | 1s |
+| 8 | Calibrating dynamic flow | 25s |
+| 14 | Cleaning nozzle tip | 1m 03s |
+| 1 | Auto bed levelling | 1m 38s |
+| 3 | Vibration compensation | 29s |
+| 0 | Printing | |
+
+### Temperatures under `print.device` are packed
+
+The top-level `nozzle_temper` / `bed_temper` are plain degrees. The ones in the `print.device`
+tree are **two values in one integer**: the target in the high 16 bits, the current reading in
+the low 16.
+
+This is easy to miss, because with the heater off the target is 0 and the value looks like an
+ordinary temperature — `print.device.ctc.info.temp` reads `31` with the chamber cold. It is a
+heating nozzle that gives it away: `11141156` is `0xAA0024`, meaning target 170, now 36.
+
+`#packedTemp()` in `printer.js` unpacks it. The page reads the plain top-level fields for the
+nozzle and bed and only needs this for the chamber, but anything new taken from `print.device`
+has to go through it.
 
 ### Four things in here that are not verified
 

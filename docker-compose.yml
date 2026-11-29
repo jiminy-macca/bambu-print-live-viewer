@@ -8,7 +8,7 @@
 #   BAMBU_SERIAL=<the printer's serial; it is the CN of that certificate>
 #   CODE_PATH=/srv/print        where this checkout lives on the host
 #   DATA_PATH=/srv/printdata     where the history and cached pictures are kept
-# → Deploy. On the box itself all of these live in .env beside this file (mode 600, git-ignored).
+# → Deploy. On the host itself all of these live in .env beside this file (mode 600, git-ignored).
 #
 # CODE_PATH and DATA_PATH default to this file's own directory, so a plain
 # `docker compose up -d` from a fresh clone needs neither of them. Portainer's web editor is
