@@ -57,9 +57,10 @@ Two exceptions, both set in `.env`:
 - **Keeping the history out of the checkout**, so re-cloning or `git clean` cannot take it
   with them: set `DATA_PATH=/srv/printdata` (or wherever), and create that directory first.
 
-`DATA_PATH` also holds cached timelapse videos, which is the only part of this that uses real
-disk. It is capped at the 12 most recent and 400 MB; the originals stay on the card, so
-deleting the cache costs nothing.
+`DATA_PATH` also holds the collected timelapse videos, which is the only part of this that uses
+real disk. Each print's video is fetched off the card when the print ends and kept, so the page
+plays them without the printer; it is capped at the 12 most recent and 1 GiB, which comfortably
+covers the ten prints the history shows.
 
 ## 3. Start it
 

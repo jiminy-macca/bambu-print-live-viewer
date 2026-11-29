@@ -498,7 +498,9 @@ SD-card job to its `.3mf`, for want of a print started that way.
 The printer records its own timelapse whenever the slicer asked for one, and writes it to the
 SD card — so these come off the card over FTPS exactly like a plate picture, and nothing is
 fetched from Bambu's cloud. Each finished print in the history that has one gets a **Watch
-timelapse** button that plays it in place.
+timelapse** button, which plays it in place and turns into **Hide timelapse**. Only one plays
+at a time: opening a second closes the first, because two open players push everything below
+them out of reach.
 
 | On the card | What it is |
 |---|---|
@@ -521,36 +523,70 @@ by end time, within a three-minute window, and the names are treated as opaque l
 The pairing is one-to-one and taken in order of how well each pair agrees, so a near-miss
 cannot steal a video from the print it actually belongs to.
 
-**Videos are cached on disk rather than streamed through from the card each time**, under
-`<DATA_DIR>/timelapse/`. Two reasons, and the second is the real one:
+**Videos are collected, not merely cached.** When a print ends — finished or failed — the
+server fetches its video within the next few minutes and keeps it under
+`<DATA_DIR>/timelapse/`, without anybody asking. The card is the printer's **own** rotating
+store: those files are borrowed, and the history outlives them. Afterwards the page is served
+from disk and the card is not touched again, which also means **the history still plays when
+the printer is switched off**.
 
-- a re-watch, or a second viewer, never touches the printer again;
-- **a `<video>` that cannot be given byte ranges cannot be seeked.** Serving a local file is
-  what lets `/api/timelapse/<job>.mp4` answer `Range` requests with `206 Partial Content`, and
-  the scrubber only works because of it.
+Collection runs off the same two-second observer that watches for jobs, takes at most one print
+per tick so FTPS sessions are never concurrent, and backs off 10s, 20s, 40s … up to five
+minutes between attempts over a half-hour window. The video is renamed out of `temp.video` the
+moment the print finishes, so the first or second attempt normally has it; the rest of the
+window is for a card still flushing. A print that had already ended before the server started
+gets two attempts rather than ten — that is a backfill of whatever is still on the card, not
+something worth retrying for half an hour.
 
-The cache keeps the 12 most recent videos and at most 400 MB, dropping the oldest first; the
-card keeps the originals, so anything evicted simply comes back on the next watch. A download
-goes to a `.part` file and is moved into place only when complete, so a half-finished file is
-never served and an interrupted fetch leaves nothing behind to be mistaken for a whole one.
+What has been collected is remembered in `<DATA_DIR>/timelapse/index.json`, a plain job-key →
+filename map, so a restart does not forget and does not re-download. It is reconciled against
+the files actually present on load, so emptying the directory by hand cannot leave the index
+claiming videos that are gone.
+
+Serving from a local file is also **what makes seeking work**: a `<video>` that cannot be given
+byte ranges cannot be scrubbed, and only a file on disk can answer `Range` with
+`206 Partial Content` sensibly.
+
+The store keeps the 12 most recent videos and at most 1 GiB, dropping the oldest first. The
+history shows ten prints, so nothing still on the page is ever dropped. A download goes to a
+`.part` file and is moved into place only when complete, so a half-finished file is never
+served and an interrupted fetch leaves nothing behind to be mistaken for a whole one.
 Simultaneous first-watches of the same video share one download.
 
-**The card is listed on a deadline.** Working out which prints have videos means an FTPS
-session, so `/api/history` gives it four seconds and then answers without it rather than
-leaving the dialog hanging on an unreachable printer. The listing carries on in the background,
-and `cardChecked: false` tells the page to ask again shortly instead of concluding there are
-none. The listing itself is cached for a minute, so several open tabs cost one session.
+**The card is consulted only when something is missing.** `/api/history` answers from the store
+first, which costs no FTPS session at all and is the normal case. If some print's video is not
+held yet it falls back to listing the card, and then on a four-second deadline, because an
+unreachable or busy printer must not leave the dialog hanging. The listing carries on in the
+background, and `cardChecked: false` tells the page to ask again shortly instead of concluding
+there are none. The listing itself is cached for a minute, so several open tabs cost one
+session.
 
 What was tested, against the printer and a real browser: the three prints in the history all
-matched their videos; a 4 MB video came off the card in under 2 seconds and a 9.8 MB one in
-about 3; the file is byte-identical in length to the card's listing and plays as H.264; `206`
-responses are correct for a leading range, an open-ended range and a suffix range, with `416`
-for a range past the end and for a malformed header; the player loads, plays, advances and
-seeks at 2560×1440 down to 320×568 with no overflow at any of them; the cold-fetch button
-reads *Fetching from the card…* while the download runs; closing the dialog tears the video
-down (`networkState` back to 0) so a download does not continue unseen; four simultaneous
-first-watches produced one download; and the prune kept the newest 12 and removed the orphaned
-posters with them.
+matched their videos; collection pulled all three, with posters, within ten seconds of start-up
+and then went quiet; `index.json` survived a restart; **with the printer's address pointed at a
+black hole, the history still listed all three videos, served them, and answered `Range`** —
+which is the whole point of collecting them. A 4 MB video came off the card in under 2 seconds
+and a 9.8 MB one in about 3; the file is byte-identical in length to the card's listing and
+plays as H.264; served from the store, `/api/history` answers in under a millisecond and a
+10 MB video in 14 ms. `206` responses are correct for a leading range, an open-ended range and
+a suffix range, with `416` for a range past the end and for a malformed header. The player
+loads, plays, advances and seeks at 2560×1440 down to 320×568 with no overflow at any of them,
+and sizes to the video's own aspect rather than letterboxing. The button toggles, opening a
+second video closes the first, closing the dialog tears the player down (`networkState` back to
+0) so a download does not continue unseen, and the dialog still closes properly. Four
+simultaneous first-watches produced one download, and the prune kept the newest 12 and removed
+the orphaned posters with them.
+
+**One bug this feature exposed rather than caused.** `#history-body` carried
+`max-height: calc(80svh - 4rem)` while the dialog itself was capped at `min(80svh, 44rem)`. On
+a window taller than about 880px the body's limit came out larger than the dialog's, so the
+body never reached its own scroll limit and the dialog — which is `overflow: hidden` — quietly
+clipped the bottom of the list, with no way to scroll to it. Any tall enough row would have
+done it; a video is simply the first one that did. The dialog is now a flex column and the body
+takes the height the head leaves (`flex: 1 1 auto; min-height: 0`), so it scrolls within
+whatever height the dialog has. Note the rule is `dialog#history[open] { display: flex }` — an
+unconditional `display` on a `<dialog>` beats the UA's `dialog:not([open]) { display: none }`
+and the dialog would never close, which is the same trap as the `[hidden]` one above.
 
 ### Two notes on FTPS
 

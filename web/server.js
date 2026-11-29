@@ -16,7 +16,7 @@ import { JobLog, historyPath } from './jobs.js';
 import { Thumbnails } from './thumbnail.js';
 import { Timelapses } from './timelapse.js';
 
-export const VERSION = '0.14';
+export const VERSION = '0.15';
 
 const PORT = Number(process.env.PORT || 3400);
 // Where mediamtx serves HLS, and the path name inside it.
@@ -53,8 +53,8 @@ const thumbnails = new Thumbnails({
   cloudModel: () => printer.cloudModel(),
   cloudFetch: process.env.CLOUD_PLATE_FETCH !== 'false',
 });
-// The printer's own timelapse videos, off the same SD card. Listed lazily when somebody opens
-// the history, and cached on disk the first time one is watched.
+// The printer's own timelapse videos, off the same SD card. Collected as each print ends and
+// kept, so the page plays them from here rather than from the card.
 const timelapses = new Timelapses({
   host: process.env.BAMBU_IP,
   accessCode: process.env.BAMBU_ACCESS_CODE,
@@ -70,6 +70,11 @@ setInterval(() => {
   // to open the page — otherwise a print nobody watches in that hour loses its picture for
   // good. forJob memoises per job, so this is a no-op once it has an answer.
   if (status.active) thumbnails.forJob(status);
+  // And collect the timelapse of any print that has just ended, whether it finished or failed.
+  // The card is the printer's own rotating store, so a video left there is only borrowed; once
+  // it is here the history keeps playing even when the printer is off. Cheap when there is
+  // nothing to do, and it backs off by itself when there is.
+  timelapses.collect(jobs.recent(10)).catch(() => { /* the card can wait */ });
 }, 2000).unref?.();
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
@@ -329,19 +334,30 @@ async function serveTimelapse(req, res, key, ext) {
   return serveMedia(req, res, file, ext === 'mp4' ? MIME['.mp4'] : MIME['.jpg']);
 }
 
-// Which prints have a video. The card is listed over FTPS, so this is given a deadline: an
-// unreachable or busy printer must not leave the history dialog hanging. The listing carries on
-// in the background when the deadline passes, and `cardChecked: false` tells the page to ask
-// again in a moment rather than conclude there are no videos.
+// Which prints have a video. Answered from what has been collected, which costs nothing and is
+// the normal case; the card is only consulted for a print whose video is not held yet, and then
+// on a deadline, because an unreachable or busy printer must not leave the history dialog
+// hanging. The listing carries on in the background when the deadline passes, and
+// `cardChecked: false` tells the page to ask again in a moment rather than conclude there are
+// no videos.
 async function serveHistory(req, res) {
   const prints = jobs.recent(10);
-  const index = await Promise.race([
-    timelapses.index(prints).catch(() => null),
-    new Promise((resolve) => setTimeout(() => resolve(null), 4000).unref?.()),
-  ]);
+  const held = await timelapses.known().catch(() => new Set());
+  const missing = prints.some((p) => p.key && p.endedAt && !held.has(p.key));
+
+  let index = null;
+  if (missing) {
+    index = await Promise.race([
+      timelapses.index(prints).catch(() => null),
+      new Promise((resolve) => setTimeout(() => resolve(null), 4000).unref?.()),
+    ]);
+  }
   return send(res, 200, {
-    prints: prints.map((p) => ({ ...p, video: index ? index.has(p.key) : false })),
-    cardChecked: index !== null,
+    prints: prints.map((p) => ({
+      ...p,
+      video: held.has(p.key) || (index ? index.has(p.key) : false),
+    })),
+    cardChecked: !missing || index !== null,
   });
 }
 

@@ -6,6 +6,12 @@
 // "video_<stamp>.mp4" only when the print ends, so a video appears in the history and never
 // mid-print.
 //
+// Videos are COLLECTED, not just cached. When a print ends the server fetches its video within
+// the next few minutes and keeps it, so afterwards the page is served from disk and the card is
+// not touched again. That matters because the card is the printer's own rotating store: its
+// videos are not ours and will not be there forever, and the history outlives them. It also
+// means the history still plays when the printer is off.
+//
 // Matching a video to a print is the whole problem here, and the filename is a trap. The clock
 // that names these files is not the clock that timestamps them: on this printer the names run
 // about 2h55m off real time, and the offset is not a timezone. The filesystem's modification
@@ -13,11 +19,9 @@
 // against three known prints it was out by 1s, 1s and 4s. So videos are matched to prints by
 // end time, and the names are treated as opaque labels.
 //
-// Videos are cached on disk on first watch rather than being streamed through from the card
-// every time: it keeps the card out of the loop for a re-watch, and it is what lets the page
-// seek, since serving a local file means honouring Range requests.
+// Serving from a local file is also what lets the page seek, since only a file on disk can
+// answer Range requests sensibly.
 
-import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { Ftps } from './ftps.js';
@@ -29,22 +33,39 @@ const VIDEO_RE = /^video_[\w-]+\.mp4$/i;
 // error is a second or two; this is loose enough for a slow card flush and far tighter than the
 // gap between two prints.
 const TOLERANCE = 180_000;
-// The card is listed at most this often, however many people open the history.
+// The card is listed at most this often when answering a question. Collection asks for a fresh
+// listing instead, because it is specifically looking for a file that has just appeared.
 const LIST_TTL = 60_000;
-// What the cache is allowed to grow to. Videos run from well under a megabyte to about 20.
+// How long after a print ends to keep trying to collect its video, and how many attempts. The
+// file is renamed the moment the print finishes, so the first or second try normally has it;
+// the rest of the window is for a card that is busy writing.
+const COLLECT_WINDOW = 30 * 60_000;
+const MAX_TRIES = 10;
+// Fewer goes for a print that had already ended before the server started: this is a backfill
+// of whatever is still on the card, not something worth retrying for half an hour.
+const BACKFILL_TRIES = 2;
+// What the store is allowed to grow to. The history keeps ten prints, so twelve videos always
+// covers everything the page can show; the byte cap is a backstop against a run of long prints.
 const KEEP = 12;
-const MAX_BYTES = 400 << 20;
+const MAX_BYTES = 1 << 30;
 
 export class Timelapses {
   #opts;
   #dir;
+  #indexFile;
+  // key -> filename, for everything collected. Persisted, so a restart does not forget.
+  #have = new Map();
+  #loaded = null;
   #listed = { at: 0, videos: [] };
   #listing = null;
   #pending = new Map();
+  #tries = new Map();
+  #collecting = false;
 
   constructor({ host, accessCode, fingerprint, dataDir }) {
     this.#opts = { host, accessCode, fingerprint };
     this.#dir = path.join(dataDir || './data', 'timelapse');
+    this.#indexFile = path.join(this.#dir, 'index.json');
   }
 
   async #ftps() {
@@ -52,9 +73,38 @@ export class Timelapses {
     return new Ftps({ host, user: 'bblp', pass: accessCode, fingerprint }).connect();
   }
 
+  // What has been collected, checked against the files actually on disk so a hand-emptied
+  // directory cannot leave the index claiming videos that are gone.
+  async #load() {
+    if (this.#loaded) return this.#loaded;
+    this.#loaded = (async () => {
+      let raw;
+      try {
+        raw = JSON.parse(await fsp.readFile(this.#indexFile, 'utf8'));
+      } catch {
+        return;
+      }
+      for (const [key, name] of Object.entries(raw || {})) {
+        if (typeof name !== 'string' || !VIDEO_RE.test(name)) continue;
+        try {
+          const st = await fsp.stat(path.join(this.#dir, name));
+          if (st.size > 0) this.#have.set(key, name);
+        } catch { /* collected once, since removed */ }
+      }
+    })();
+    return this.#loaded;
+  }
+
+  async #save() {
+    try {
+      await fsp.mkdir(this.#dir, { recursive: true });
+      await fsp.writeFile(this.#indexFile, JSON.stringify(Object.fromEntries(this.#have), null, 1));
+    } catch { /* the videos are still there; the index rebuilds on the next collection */ }
+  }
+
   // The card's finished videos, newest last, each with the real end time from MDTM.
-  async #videos() {
-    if (Date.now() - this.#listed.at < LIST_TTL) return this.#listed.videos;
+  async #videos(fresh = false) {
+    if (!fresh && Date.now() - this.#listed.at < LIST_TTL) return this.#listed.videos;
     // One listing at a time: a page opening in three tabs should not mean three FTPS sessions.
     if (this.#listing) return this.#listing;
     this.#listing = (async () => {
@@ -74,8 +124,9 @@ export class Timelapses {
         this.#listed = { at: Date.now(), videos };
         return videos;
       } catch {
-        // A card that is busy or absent is not an error worth shouting about; the history simply
-        // shows no videos. Remembered as empty so it is not retried on every request.
+        // A card that is busy, or a printer that is off, is not an error worth shouting about:
+        // anything already collected still plays. Remembered as empty so it is not retried on
+        // every request.
         this.#listed = { at: Date.now(), videos: [] };
         return [];
       } finally {
@@ -85,11 +136,11 @@ export class Timelapses {
     return this.#listing;
   }
 
-  // key -> video, for the prints given. Each video is claimed by at most one print: the pairs are
-  // taken in order of how well they agree, so a near-miss cannot steal a video from the print it
-  // actually belongs to.
-  async index(prints) {
-    const videos = await this.#videos();
+  // key -> video on the card, for the prints given. Each video is claimed by at most one print:
+  // the pairs are taken in order of how well they agree, so a near-miss cannot steal a video
+  // from the print it actually belongs to.
+  async index(prints, { fresh = false } = {}) {
+    const videos = await this.#videos(fresh);
     const out = new Map();
     if (!videos.length) return out;
 
@@ -111,20 +162,86 @@ export class Timelapses {
     return out;
   }
 
-  // The video for one print, fetched to the cache if it is not there yet. null if that print has
-  // no video — which is the normal answer for a print sliced without one.
-  async file(key, prints) {
-    const video = (await this.index(prints)).get(key);
-    if (!video) return null;
-    return this.#ensure(video.name, `${DIR}/${video.name}`, video.bytes);
+  // The keys already held locally. Answering the history from this means the common case costs
+  // no FTPS session at all.
+  async known() {
+    await this.#load();
+    return new Set(this.#have.keys());
   }
 
-  // The card writes a still for each video beside it, which makes a poster frame for the player.
+  // Called on a timer. Picks at most one print per call that has ended, has no video yet and is
+  // still worth trying, and goes and gets it — one FTPS session at a time, never in parallel
+  // with another.
+  async collect(prints) {
+    if (this.#collecting || !this.#opts.host) return;
+    await this.#load();
+    const now = Date.now();
+
+    for (const p of prints) {
+      if (!p.key || !p.endedAt || this.#have.has(p.key)) continue;
+      const limit = now - p.endedAt <= COLLECT_WINDOW ? MAX_TRIES : BACKFILL_TRIES;
+      const state = this.#tries.get(p.key) || { n: 0, next: 0 };
+      if (state.n >= limit || now < state.next) continue;
+
+      state.n += 1;
+      // 10s, 20s, 40s … up to five minutes between goes.
+      state.next = now + Math.min(300_000, 10_000 * 2 ** (state.n - 1));
+      this.#tries.set(p.key, state);
+
+      this.#collecting = true;
+      try {
+        await this.#collectOne(p);
+      } finally {
+        this.#collecting = false;
+      }
+      return; // one per tick
+    }
+  }
+
+  async #collectOne(print) {
+    // A fresh listing, not the cached one: this is looking for a file that has just appeared.
+    const video = (await this.index([print], { fresh: true })).get(print.key);
+    if (!video) return;
+    const file = await this.#ensure(video.name, `${DIR}/${video.name}`, video.bytes);
+    if (!file) return;
+    // Best effort — a missing poster frame costs nothing but a blank first frame.
+    await this.#ensure(video.name.replace(/\.mp4$/i, '.jpg'), `${DIR}/thumbnail/${video.name.replace(/\.mp4$/i, '.jpg')}`, 0);
+    this.#have.set(print.key, video.name);
+    await this.#save();
+  }
+
+  // The video for one print. Served from the store when it is there, which is the normal case
+  // once collection has run; otherwise fetched from the card now. null means this print has no
+  // video, which is the right answer for one sliced without a timelapse.
+  async file(key, prints) {
+    return this.#local(key, prints, false);
+  }
+
   async poster(key, prints) {
+    return this.#local(key, prints, true);
+  }
+
+  async #local(key, prints, wantPoster) {
+    await this.#load();
+    const named = this.#have.get(key);
+    if (named) {
+      const name = wantPoster ? named.replace(/\.mp4$/i, '.jpg') : named;
+      const local = path.join(this.#dir, name);
+      try {
+        const st = await fsp.stat(local);
+        if (st.size > 0) return local;
+      } catch { /* gone from the store; fall through and fetch it again */ }
+    }
     const video = (await this.index(prints)).get(key);
     if (!video) return null;
-    const jpg = video.name.replace(/\.mp4$/i, '.jpg');
-    return this.#ensure(jpg, `${DIR}/thumbnail/${jpg}`, 0);
+    const name = wantPoster ? video.name.replace(/\.mp4$/i, '.jpg') : video.name;
+    const remote = wantPoster ? `${DIR}/thumbnail/${name}` : `${DIR}/${name}`;
+    const got = await this.#ensure(name, remote, wantPoster ? 0 : video.bytes);
+    if (got && !wantPoster) {
+      this.#have.set(key, video.name);
+      await this.#save();
+    }
+    return got;
   }
 
   // Downloads once, however many requests arrive at once. Written to a temporary name and moved
@@ -136,7 +253,7 @@ export class Timelapses {
       const stat = await fsp.stat(local);
       if (stat.size > 0 && (!bytes || stat.size === bytes)) return local;
       await fsp.rm(local, { force: true }); // truncated by an earlier failure
-    } catch { /* not cached yet */ }
+    } catch { /* not held yet */ }
 
     if (this.#pending.has(name)) return this.#pending.get(name);
     const job = (async () => {
@@ -161,8 +278,8 @@ export class Timelapses {
     return job;
   }
 
-  // Oldest first out of the cache, by count and by total size. The card keeps the originals, so
-  // anything dropped here comes back on the next watch.
+  // Oldest first out of the store, by count and by total size. KEEP is larger than the ten
+  // prints the history shows, so nothing still on the page is ever dropped.
   async #prune() {
     let files;
     try {
@@ -172,23 +289,27 @@ export class Timelapses {
     }
     const stats = [];
     for (const f of files) {
-      if (f.endsWith('.part')) continue;
+      if (f.endsWith('.part') || f === 'index.json') continue;
       try {
         const st = await fsp.stat(path.join(this.#dir, f));
         if (st.isFile()) stats.push({ f, mtime: st.mtimeMs, size: st.size });
       } catch { /* vanished under us */ }
     }
     // Videos count against the limits; the posters beside them are a few kilobytes each.
-    const videos = stats.filter((s) => s.f.toLowerCase().endsWith('.mp4')).sort((a, b) => b.mtime - a.mtime);
+    const videos = stats.filter((s) => VIDEO_RE.test(s.f)).sort((a, b) => b.mtime - a.mtime);
     let total = 0;
     const doomed = [];
     videos.forEach((v, i) => {
       total += v.size;
       if (i >= KEEP || total > MAX_BYTES) doomed.push(v.f);
     });
+    if (!doomed.length) return;
     for (const f of doomed) {
       await fsp.rm(path.join(this.#dir, f), { force: true });
       await fsp.rm(path.join(this.#dir, f.replace(/\.mp4$/i, '.jpg')), { force: true });
     }
+    const gone = new Set(doomed);
+    for (const [key, name] of this.#have) if (gone.has(name)) this.#have.delete(key);
+    await this.#save();
   }
 }

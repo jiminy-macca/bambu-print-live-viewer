@@ -486,13 +486,22 @@ dialog#history {
   overflow: hidden;
 }
 dialog#history::backdrop { background: rgb(0 0 0 / 0.6); }
+/* [open] matters: a bare display on a <dialog> would beat the UA's dialog:not([open])
+   { display: none } and the thing would never close. */
+dialog#history[open] { display: flex; flex-direction: column; }
 .dialog-head {
   display: flex; align-items: center; justify-content: space-between; gap: 1rem;
   padding: 0.85rem 1rem;
   border-bottom: 1px solid var(--border);
 }
 .dialog-head h2 { margin: 0; font-size: 1rem; }
-#history-body { padding: 0.5rem 1rem 1rem; overflow-y: auto; max-height: calc(80svh - 4rem); }
+.dialog-head { flex: 0 0 auto; }
+/* Takes the height the head leaves, and scrolls inside it. It used to carry
+   max-height: calc(80svh - 4rem), which on a tall window came out larger than the dialog's own
+   min(80svh, 44rem) cap — so the body never reached its own scroll limit and the dialog, which
+   is overflow: hidden, quietly clipped the bottom of the list. min-height: 0 is what lets a
+   flex child shrink below its content and scroll at all. */
+#history-body { padding: 0.5rem 1rem 1rem; overflow-y: auto; flex: 1 1 auto; min-height: 0; }
 
 .print-row {
   display: grid;
@@ -523,10 +532,14 @@ dialog#history::backdrop { background: rgb(0 0 0 / 0.6); }
 .tl-btn:hover:not(:disabled) { border-color: var(--accent); background: #222835; }
 .tl-video {
   grid-column: 1 / -1;
-  width: 100%;
+  /* auto width against both maxima, so the box takes the video's own shape rather than a
+     655px-wide letterbox with black bars down the sides. */
+  display: block;
+  width: auto;
   height: auto;
-  max-height: 60svh;
-  margin-top: 0.5rem;
+  max-width: 100%;
+  max-height: min(50svh, 22rem);
+  margin: 0.5rem auto 0;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: #000;

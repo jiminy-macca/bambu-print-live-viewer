@@ -895,7 +895,7 @@ function renderHistory(prints) {
     if (p.video) {
       const watch = el('button', 'tl-btn', 'Watch timelapse');
       watch.type = 'button';
-      watch.addEventListener('click', () => playTimelapse(p, row, watch));
+      watch.addEventListener('click', () => toggleTimelapse(p, row, watch));
       meta.append(watch);
     }
     row.append(meta);
@@ -903,21 +903,51 @@ function renderHistory(prints) {
   }
 }
 
-// The first watch pulls the video off the SD card, which takes a moment for a long print, so
-// HEAD it first and say what is happening. By the time the <video> gets the same URL the file is
-// cached on disk and seeking works.
-async function playTimelapse(print, row, button) {
-  if (row.querySelector('video')) return;
+// Takes a player out of a row and puts its button back. Dropping the src matters as much as
+// pausing: a paused <video> with a src carries on downloading.
+function closeTimelapse(row) {
+  const video = row.querySelector('video.tl-video');
+  if (!video) return;
+  video.pause();
+  video.removeAttribute('src');
+  video.load();
+  video.remove();
+  const button = row.querySelector('.tl-btn');
+  if (button) {
+    button.textContent = 'Watch timelapse';
+    button.disabled = false;
+  }
+}
+
+function stopTimelapses() {
+  for (const row of historyBody.querySelectorAll('.print-row')) closeTimelapse(row);
+}
+
+// The button opens and closes the same player, so there is always a way back out. Only one plays
+// at a time — two open players push everything below them out of reach.
+async function toggleTimelapse(print, row, button) {
+  if (row.querySelector('video.tl-video')) {
+    closeTimelapse(row);
+    return;
+  }
+  for (const other of historyBody.querySelectorAll('.print-row')) {
+    if (other !== row) closeTimelapse(other);
+  }
+
   const url = `/api/timelapse/${encodeURIComponent(print.key)}`;
   button.disabled = true;
-  button.textContent = 'Fetching from the card…';
+  button.textContent = 'Fetching…';
   try {
+    // HEAD first: if the server still has to pull it off the card the wait is a few seconds, and
+    // a <video> given a src that slow just looks broken. By the time the element gets the same
+    // URL the file is on disk, which is also what makes seeking work.
     const res = await fetch(`${url}.mp4`, { method: 'HEAD', cache: 'no-store' });
     if (!res.ok) throw new Error(String(res.status));
   } catch {
     button.textContent = 'Timelapse unavailable';
     return;
   }
+
   const video = el('video', 'tl-video');
   video.controls = true;
   video.preload = 'metadata';
@@ -928,17 +958,10 @@ async function playTimelapse(print, row, button) {
   video.poster = `${url}.jpg`;
   video.src = `${url}.mp4`;
   row.append(video);
-  button.remove();
+  button.textContent = 'Hide timelapse';
+  button.disabled = false;
+  video.scrollIntoView({ block: 'nearest' });
   video.play().catch(() => { /* the controls are right there */ });
-}
-
-// Stop a video the moment the dialog closes, or its download carries on in the background.
-function stopTimelapses() {
-  for (const v of historyBody.querySelectorAll('video')) {
-    v.pause();
-    v.removeAttribute('src');
-    v.load();
-  }
 }
 
 let historyRetry = null;
