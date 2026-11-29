@@ -511,6 +511,27 @@ dialog#history::backdrop { background: rgb(0 0 0 / 0.6); }
 .outcome[data-o="failed"] { color: var(--bad); }
 .outcome[data-o="stopped"], .outcome[data-o="superseded"] { color: var(--accent); }
 
+/* The print's own timelapse, read off the SD card and played in the row it belongs to. */
+.tl-btn {
+  min-height: 0;
+  padding: 0.05rem 0.5rem;
+  font-size: 0.85rem;
+  border-radius: 6px;
+  color: var(--accent);
+  border-color: #3f3426;
+}
+.tl-btn:hover:not(:disabled) { border-color: var(--accent); background: #222835; }
+.tl-video {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: auto;
+  max-height: 60svh;
+  margin-top: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #000;
+}
+
 /* An update waiting on the printer. */
 .update-badge {
   display: inline-block;

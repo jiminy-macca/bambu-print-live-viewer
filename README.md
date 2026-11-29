@@ -406,12 +406,12 @@ Work down this list; each step is independent of the ones below it.
 - **Nothing is read back to the printer.** The MQTT link only subscribes and asks for a dump; it
   never sends a command. Pausing or stopping a print from the page would be a deliberate step,
   and would want some kind of sign-in first, which this site does not have.
-- **The plate's picture is there for SD-card prints only** — built, and it degrades quietly.
-  See *The plate picture* below.
-- **Still on the table:** `print.stg_cur` and `print.stg`, which name the current stage ("auto
-  bed levelling", "changing filament") and would fill the silence during `PREPARE` — the stage
-  codes are a lookup table that wants checking against a printer rather than writing from
-  memory; and `print.gcode_file_prepare_percent` for download progress before a print begins.
+- **The plate's picture works for both card and cloud prints**, and degrades quietly when it
+  cannot be had. See *The plate picture* below.
+- **The printer's timelapse videos are watchable from the history**, read off the same SD card.
+  See *Timelapse videos* below.
+- **Still on the table:** `print.gcode_file_prepare_percent`, for download progress before a
+  cloud print begins.
 
 ### The plate picture
 
@@ -487,9 +487,70 @@ the tail, which makes it fetch the directory separately; a missing entry returni
 rather than throwing; and the error classification above. Refusal of plain HTTP and of
 redirects is verified.
 
-**Two steps have never been exercised end to end**, both for want of the right print: matching
-a real SD-card job to its `.3mf`, and fetching a plate picture from a live `print.url` — the
-feature was built while a cloud job was already running, and its URL had expired by then.
+**The cloud route is now verified end to end.** It was built while a cloud job was already
+running, whose URL had expired, so it went in untested; the next two cloud prints both fetched
+their plate picture from a live `print.url` without being asked, which is the eager prefetch
+doing exactly what it is there for. **One step still has not been exercised:** matching a real
+SD-card job to its `.3mf`, for want of a print started that way.
+
+### Timelapse videos
+
+The printer records its own timelapse whenever the slicer asked for one, and writes it to the
+SD card — so these come off the card over FTPS exactly like a plate picture, and nothing is
+fetched from Bambu's cloud. Each finished print in the history that has one gets a **Watch
+timelapse** button that plays it in place.
+
+| On the card | What it is |
+|---|---|
+| `/timelapse/video_<stamp>.mp4` | the finished recording — H.264, 1680×1080, no audio track |
+| `/timelapse/thumbnail/video_<stamp>.jpg` | a still from it, used as the player's poster frame |
+| `/timelapse/temp.video` | a 48-byte stub while a print is running |
+
+Because it is `temp.video` until the print ends, a video can only ever appear in the history,
+never beside a job in progress. That is also why the page does not offer one for the current
+print.
+
+**Matching a video to a print is the whole problem, and the filename is a trap.** The clock
+that names these files is not the clock that timestamps them: on this printer the names run
+about **2h 55m** off real time, and the offset is not a timezone — it does not line up with
+either the job's start or its end in any zone. The filesystem's modification time, read with
+`MDTM`, is accurate UTC and lands on the moment the print finished. Measured against three
+prints with known end times it was out by **1s, 1s and 4s**. So videos are paired with prints
+by end time, within a three-minute window, and the names are treated as opaque labels.
+
+The pairing is one-to-one and taken in order of how well each pair agrees, so a near-miss
+cannot steal a video from the print it actually belongs to.
+
+**Videos are cached on disk rather than streamed through from the card each time**, under
+`<DATA_DIR>/timelapse/`. Two reasons, and the second is the real one:
+
+- a re-watch, or a second viewer, never touches the printer again;
+- **a `<video>` that cannot be given byte ranges cannot be seeked.** Serving a local file is
+  what lets `/api/timelapse/<job>.mp4` answer `Range` requests with `206 Partial Content`, and
+  the scrubber only works because of it.
+
+The cache keeps the 12 most recent videos and at most 400 MB, dropping the oldest first; the
+card keeps the originals, so anything evicted simply comes back on the next watch. A download
+goes to a `.part` file and is moved into place only when complete, so a half-finished file is
+never served and an interrupted fetch leaves nothing behind to be mistaken for a whole one.
+Simultaneous first-watches of the same video share one download.
+
+**The card is listed on a deadline.** Working out which prints have videos means an FTPS
+session, so `/api/history` gives it four seconds and then answers without it rather than
+leaving the dialog hanging on an unreachable printer. The listing carries on in the background,
+and `cardChecked: false` tells the page to ask again shortly instead of concluding there are
+none. The listing itself is cached for a minute, so several open tabs cost one session.
+
+What was tested, against the printer and a real browser: the three prints in the history all
+matched their videos; a 4 MB video came off the card in under 2 seconds and a 9.8 MB one in
+about 3; the file is byte-identical in length to the card's listing and plays as H.264; `206`
+responses are correct for a leading range, an open-ended range and a suffix range, with `416`
+for a range past the end and for a malformed header; the player loads, plays, advances and
+seeks at 2560×1440 down to 320×568 with no overflow at any of them; the cold-fetch button
+reads *Fetching from the card…* while the download runs; closing the dialog tears the video
+down (`networkState` back to 0) so a download does not continue unseen; four simultaneous
+first-watches produced one download; and the prune kept the newest 12 and removed the orphaned
+posters with them.
 
 ### Two notes on FTPS
 

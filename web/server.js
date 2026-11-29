@@ -14,8 +14,9 @@ import { fileURLToPath } from 'node:url';
 import { Printer } from './printer.js';
 import { JobLog, historyPath } from './jobs.js';
 import { Thumbnails } from './thumbnail.js';
+import { Timelapses } from './timelapse.js';
 
-export const VERSION = '0.13';
+export const VERSION = '0.14';
 
 const PORT = Number(process.env.PORT || 3400);
 // Where mediamtx serves HLS, and the path name inside it.
@@ -52,6 +53,15 @@ const thumbnails = new Thumbnails({
   cloudModel: () => printer.cloudModel(),
   cloudFetch: process.env.CLOUD_PLATE_FETCH !== 'false',
 });
+// The printer's own timelapse videos, off the same SD card. Listed lazily when somebody opens
+// the history, and cached on disk the first time one is watched.
+const timelapses = new Timelapses({
+  host: process.env.BAMBU_IP,
+  accessCode: process.env.BAMBU_ACCESS_CODE,
+  fingerprint: process.env.BAMBU_CERT_SHA256,
+  dataDir: process.env.DATA_DIR,
+});
+
 setInterval(() => {
   const status = printer.status();
   jobs.observe(status);
@@ -72,6 +82,7 @@ const MIME = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
+  '.mp4': 'video/mp4',
   '.ico': 'image/x-icon',
   '.webmanifest': 'application/manifest+json',
 };
@@ -251,6 +262,89 @@ async function serveThumbnail(req, res) {
   fs.createReadStream(file).pipe(res);
 }
 
+// ---------------------------------------------------------------- timelapse videos
+//
+// Served from the local cache rather than piped through from the card, which is what makes Range
+// requests possible — and a <video> that cannot be given byte ranges cannot be seeked.
+
+const TIMELAPSE_PATH = /^\/api\/timelapse\/([A-Za-z0-9_-]{1,64})\.(mp4|jpg)$/;
+
+async function serveMedia(req, res, file, type) {
+  let stat;
+  try {
+    stat = await fsp.stat(file);
+  } catch {
+    return send(res, 404, { error: 'not found' });
+  }
+  const total = stat.size;
+  const headers = {
+    ...SECURITY_HEADERS,
+    'Content-Type': type,
+    'Accept-Ranges': 'bytes',
+    // Tied to one finished print and never rewritten.
+    'Cache-Control': 'private, max-age=86400',
+  };
+
+  const asked = (req.headers.range || '').trim();
+  const unsatisfiable = () =>
+    res.writeHead(416, { ...headers, 'Content-Range': `bytes */${total}` }).end();
+  if (asked) {
+    // One range only. Multipart ranges are legal and no browser asks a video for them.
+    const m = /^bytes=(\d*)-(\d*)$/.exec(asked);
+    if (!m || (m[1] === '' && m[2] === '')) return unsatisfiable();
+    let start;
+    let end;
+    if (m[1] === '') {
+      const back = Number(m[2]);
+      if (!back) return unsatisfiable();
+      start = Math.max(0, total - back);
+      end = total - 1;
+    } else {
+      start = Number(m[1]);
+      end = m[2] === '' ? total - 1 : Math.min(Number(m[2]), total - 1);
+    }
+    if (start > end || start >= total) return unsatisfiable();
+    res.writeHead(206, {
+      ...headers,
+      'Content-Range': `bytes ${start}-${end}/${total}`,
+      'Content-Length': end - start + 1,
+    });
+    if (req.method === 'HEAD') return res.end();
+    return fs.createReadStream(file, { start, end }).pipe(res);
+  }
+
+  res.writeHead(200, { ...headers, 'Content-Length': total });
+  if (req.method === 'HEAD') return res.end();
+  fs.createReadStream(file).pipe(res);
+}
+
+// The first request for a video fetches it off the card, which takes a few seconds for a big
+// one; the page asks with HEAD first so it can say so rather than appear to hang.
+async function serveTimelapse(req, res, key, ext) {
+  const prints = jobs.recent(10);
+  const file = ext === 'mp4'
+    ? await timelapses.file(key, prints)
+    : await timelapses.poster(key, prints);
+  if (!file) return send(res, 404, { error: 'no timelapse for this print' });
+  return serveMedia(req, res, file, ext === 'mp4' ? MIME['.mp4'] : MIME['.jpg']);
+}
+
+// Which prints have a video. The card is listed over FTPS, so this is given a deadline: an
+// unreachable or busy printer must not leave the history dialog hanging. The listing carries on
+// in the background when the deadline passes, and `cardChecked: false` tells the page to ask
+// again in a moment rather than conclude there are no videos.
+async function serveHistory(req, res) {
+  const prints = jobs.recent(10);
+  const index = await Promise.race([
+    timelapses.index(prints).catch(() => null),
+    new Promise((resolve) => setTimeout(() => resolve(null), 4000).unref?.()),
+  ]);
+  return send(res, 200, {
+    prints: prints.map((p) => ({ ...p, video: index ? index.has(p.key) : false })),
+    cardChecked: index !== null,
+  });
+}
+
 // ---------------------------------------------------------------- routing
 
 const server = http.createServer((req, res) => {
@@ -290,7 +384,11 @@ const server = http.createServer((req, res) => {
     return serveThumbnail(req, res);
   }
   if (urlPath === '/api/history') {
-    return send(res, 200, { prints: jobs.recent(10) });
+    return serveHistory(req, res);
+  }
+  const timelapse = TIMELAPSE_PATH.exec(urlPath);
+  if (timelapse) {
+    return serveTimelapse(req, res, timelapse[1], timelapse[2]);
   }
   if (urlPath.startsWith('/cam/')) return proxyCam(req, res, urlPath);
   return serveStatic(req, res, urlPath);

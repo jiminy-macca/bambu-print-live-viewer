@@ -57,6 +57,10 @@ Two exceptions, both set in `.env`:
 - **Keeping the history out of the checkout**, so re-cloning or `git clean` cannot take it
   with them: set `DATA_PATH=/srv/printdata` (or wherever), and create that directory first.
 
+`DATA_PATH` also holds cached timelapse videos, which is the only part of this that uses real
+disk. It is capped at the 12 most recent and 400 MB; the originals stay on the card, so
+deleting the cache costs nothing.
+
 ## 3. Start it
 
 ```sh
@@ -110,5 +114,13 @@ label something oddly. All of it is in `web/printer.js`.
   is published **once**, in the job-start message, and lasts about **an hour**. So the picture
   is fetched as soon as the job appears, and a server that was not running when the job started
   cannot get it at all.
+- **Timelapse videos** are read off the SD card and played from the history, but only for
+  prints the slicer was told to record. A print with no timelapse simply has no button. The
+  printer writes these itself; nothing is fetched from Bambu's cloud.
+
+  They are matched to prints by **end time**, not by filename — the clock that names the files
+  is not the one that timestamps them, and on this printer the names run nearly three hours
+  off. If your printer's history shows a video against the wrong print, that matching is in
+  `timelapse.js` and the tolerance is a named constant.
 - **The warning labels** are a short table of HMS codes that have been seen and checked against
   the wiki. Anything else shows its code and links out, which is still useful.

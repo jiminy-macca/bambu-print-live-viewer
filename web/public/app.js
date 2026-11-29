@@ -892,8 +892,68 @@ function renderHistory(prints) {
       a.rel = 'noopener noreferrer';
       meta.append(a);
     }
+    if (p.video) {
+      const watch = el('button', 'tl-btn', 'Watch timelapse');
+      watch.type = 'button';
+      watch.addEventListener('click', () => playTimelapse(p, row, watch));
+      meta.append(watch);
+    }
     row.append(meta);
     historyBody.append(row);
+  }
+}
+
+// The first watch pulls the video off the SD card, which takes a moment for a long print, so
+// HEAD it first and say what is happening. By the time the <video> gets the same URL the file is
+// cached on disk and seeking works.
+async function playTimelapse(print, row, button) {
+  if (row.querySelector('video')) return;
+  const url = `/api/timelapse/${encodeURIComponent(print.key)}`;
+  button.disabled = true;
+  button.textContent = 'Fetching from the card…';
+  try {
+    const res = await fetch(`${url}.mp4`, { method: 'HEAD', cache: 'no-store' });
+    if (!res.ok) throw new Error(String(res.status));
+  } catch {
+    button.textContent = 'Timelapse unavailable';
+    return;
+  }
+  const video = el('video', 'tl-video');
+  video.controls = true;
+  video.preload = 'metadata';
+  video.playsInline = true;
+  // These have no audio track at all, so muting costs nothing and means the browser will let it
+  // start on its own rather than refusing an unmuted autoplay.
+  video.muted = true;
+  video.poster = `${url}.jpg`;
+  video.src = `${url}.mp4`;
+  row.append(video);
+  button.remove();
+  video.play().catch(() => { /* the controls are right there */ });
+}
+
+// Stop a video the moment the dialog closes, or its download carries on in the background.
+function stopTimelapses() {
+  for (const v of historyBody.querySelectorAll('video')) {
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
+  }
+}
+
+let historyRetry = null;
+
+async function loadHistory() {
+  const res = await fetch('/api/history', { cache: 'no-store' });
+  const data = await res.json();
+  renderHistory(data.prints || []);
+  clearTimeout(historyRetry);
+  // The card had not answered yet when the server replied. Ask again shortly — but not over the
+  // top of a video somebody has already opened.
+  if (!data.cardChecked && historyDialog.open) {
+    historyRetry = setTimeout(() => {
+      if (historyDialog.open && !historyBody.querySelector('video')) loadHistory().catch(() => {});
+    }, 3000);
   }
 }
 
@@ -901,9 +961,7 @@ async function openHistory() {
   historyBody.replaceChildren(el('p', 'dim', 'Loading…'));
   historyDialog.showModal();
   try {
-    const res = await fetch('/api/history', { cache: 'no-store' });
-    const data = await res.json();
-    renderHistory(data.prints || []);
+    await loadHistory();
   } catch {
     historyBody.replaceChildren(el('p', 'dim', 'Could not read the history.'));
   }
@@ -911,6 +969,10 @@ async function openHistory() {
 
 historyBtn.addEventListener('click', openHistory);
 historyClose.addEventListener('click', () => historyDialog.close());
+historyDialog.addEventListener('close', () => {
+  stopTimelapses();
+  clearTimeout(historyRetry);
+});
 // Clicking the backdrop closes it too.
 historyDialog.addEventListener('click', (e) => {
   if (e.target === historyDialog) historyDialog.close();

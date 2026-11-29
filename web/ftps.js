@@ -11,6 +11,7 @@
 //     handshake — so getSession() is empty at exactly the moment the data channel needs it.
 
 import tls from 'node:tls';
+import fs from 'node:fs';
 
 const TIMEOUT = 20_000;
 
@@ -90,7 +91,9 @@ export class Ftps {
     return this;
   }
 
-  async #transfer(cmd) {
+  // With a sink path the data channel is piped straight to that file, so a timelapse does not
+  // have to fit in memory. Without one the bytes come back as a Buffer.
+  async #transfer(cmd, sink = null) {
     const pasv = await this.#send('PASV');
     const m = pasv.text.match(/\((\d+),(\d+),(\d+),(\d+),(\d+),(\d+)\)/);
     if (!m) throw new Error(`FTPS: no passive address (${pasv.text})`);
@@ -106,6 +109,17 @@ export class Ftps {
     }
 
     const data = await dataP;
+    if (sink) {
+      const out = fs.createWriteStream(sink);
+      await new Promise((resolve, reject) => {
+        data.on('error', reject);
+        out.on('error', reject);
+        out.on('finish', resolve);
+        data.pipe(out);
+      });
+      await this.#read(); // the 226
+      return null;
+    }
     const chunks = [];
     data.on('data', (d) => chunks.push(d));
     await new Promise((resolve, reject) => {
@@ -128,6 +142,21 @@ export class Ftps {
 
   async get(file) {
     return this.#transfer(`RETR ${file}`);
+  }
+
+  // Straight to disk, for files too big to want in memory.
+  async getToFile(file, dest) {
+    await this.#transfer(`RETR ${file}`, dest);
+  }
+
+  // The modification time, to the second. vsftpd answers "213 YYYYMMDDHHMMSS" in UTC, which is
+  // the only timestamp on a timelapse worth trusting — see timelapse.js on the filenames.
+  async mdtm(file) {
+    const r = await this.#send(`MDTM ${file}`);
+    const m = /^213 (\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})/.exec(r.text);
+    if (!m) return null;
+    const [, y, mo, d, h, mi, s] = m;
+    return new Date(Date.UTC(+y, +mo - 1, +d, +h, +mi, +s));
   }
 
   async close() {
