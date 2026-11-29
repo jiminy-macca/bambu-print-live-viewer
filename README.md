@@ -424,31 +424,72 @@ Every `.3mf` is a zip, and the slicer puts these inside it:
 | `Metadata/top_<n>.png` | a top-down view of the plate |
 | `Metadata/pick_<n>.png` | the colour-coded footprint the printer uses to pick parts to skip |
 
-`thumbnail.js` logs in over FTPS, finds the `.3mf`, pulls `Metadata/plate_<n>.png` out of it
-with `zip.js` and caches it under `/srv/printdata/thumbs/<job>.png`. Changing `WANTED` in
+Where that `.3mf` lives depends on how the job was started, and `thumbnail.js` takes a
+different route for each:
+
+| Started from | Route |
+|---|---|
+| the SD card | FTPS to the printer, find the `.3mf`, read the entry with `zip.js` |
+| the cloud | the presigned HTTPS URL in `print.url`, read with ranged requests by `httpzip.js` |
+
+Either way the picture is cached under `<DATA_DIR>/thumbs/<job>.png`. Changing `WANTED` in
 `thumbnail.js` serves the top-down or pick image instead — the plumbing is identical.
 
 On the page it fills the frame while the stream is coming up, then shrinks into the top-right
 corner, which the camera angle leaves empty.
 
-**It only works for prints started from the SD card.** FTPS exposes the card and nothing else —
-the root holds `/ipcam`, `/timelapse` and `System Volume Information`, with no `/cache` and no
-`.3mf`. A cloud job's file lives in internal storage (`print.gcode_file` is
-`/data/Metadata/plate_1.gcode`), which FTP cannot reach, so there is nothing to fetch and the
-page simply carries on without a picture.
+**Why two routes.** FTPS exposes the SD card and nothing else — the root holds `/ipcam`,
+`/timelapse` and `System Volume Information`, with no `/cache` and no `.3mf`. A cloud job's file
+lives in internal storage (`print.gcode_file` is `/data/Metadata/plate_1.gcode`) where FTP
+cannot reach it. But the printer publishes a presigned HTTPS URL to that same file in
+`print.url`, so the cloud route reads it from there.
 
-The printer is asked **once per job, not once per request**: the answer is memoised, misses
-included, so a cloud print costs one failed lookup (~0.9s) and every request after it is
-instant. Finding the file is best-effort — the printer names the gcode, not the 3mf, so it
-matches a `.3mf` on the card against the job name and otherwise takes the most recent one.
+**That fetch is the only request this service makes off your own network.** Everything else —
+camera, MQTT, FTPS — is the LAN. `CLOUD_PLATE_FETCH=false` turns it off. Three rules follow
+from the URL being a credential in a query string, all enforced in `httpzip.js`:
 
-What has and hasn't been tested, since the printer has been running cloud jobs throughout:
-`zip.js` is verified byte-exact against both deflated and stored archives; `ftps.js` is
-verified against the printer itself (fingerprint check, directory listing, and a binary
-download whose length matched the listing exactly); the 404 path and its memoising are
-verified; the page's display of a cached picture is verified. **The one step never exercised
-end to end is matching a real SD-card job to its `.3mf`** — there has not been an SD print to
-try it on.
+- it is **never logged**, and never reaches the browser — it is read through `printer.cloudModel()`
+  and deliberately kept out of `status()`, which is what `/api/status` serves;
+- a **redirect is never followed**, since that would hand the signature to whatever host the
+  `Location` names;
+- only `https:` is accepted.
+
+**Two limits the printer imposes.** `print.url` is published **once**, in the job-start message
+— it appeared in 1 of 804 observed messages and in no periodic push — and the signature lasts
+about **an hour**. So the fetch is eager: the server pulls the picture as soon as a job appears
+rather than waiting for a viewer, because a print nobody opened within the hour would otherwise
+lose its picture permanently. A server that was not running when the job started cannot get it
+at all, and a job whose URL has aged out gives a 403, which is treated as final.
+
+**Only the whole archive is avoided, not the work.** `httpzip.js` reads the zip index from the
+end of the file and then only the one entry it wants, so a plate PNG costs about 100 KB of
+transfer out of a model that may be tens of megabytes. Three ranged requests do it: the tail
+(which usually carries the whole central directory), the entry's local header, and its bytes.
+
+The source is consulted **once per job, not once per request**: the answer is memoised. Misses
+are remembered too, but only the settled ones — an expired signature or an archive with no
+plate picture is final, while a timeout or a dropped connection is tried again up to four
+times, because for a cloud job there is only an hour in which to succeed.
+
+Finding the file on the **card** is best-effort: the printer names the gcode, not the 3mf, so it
+matches a `.3mf` against the job name and otherwise takes the most recent one. That fallback is
+reached **only for card prints** — letting a cloud job fall through to "most recent file on the
+card" would caption it with a picture from some earlier print.
+
+What has and hasn't been tested. `zip.js` is verified byte-exact against both deflated and
+stored archives. `ftps.js` is verified against the printer itself (fingerprint check, directory
+listing, and a binary download whose length matched the listing exactly). `httpzip.js` is
+verified against real archives over HTTPS, byte-for-byte against a full download of the same
+file, across every branch it has: a 4.2 MB archive of 135 entries by ordinary `206` ranges; an
+11 KB one whose host answers a too-large suffix range with `416` rather than clamping, so the
+whole file is taken instead; a central directory too large for the tail, forced by shrinking
+the tail, which makes it fetch the directory separately; a missing entry returning `null`
+rather than throwing; and the error classification above. Refusal of plain HTTP and of
+redirects is verified.
+
+**Two steps have never been exercised end to end**, both for want of the right print: matching
+a real SD-card job to its `.3mf`, and fetching a plate picture from a live `print.url` — the
+feature was built while a cloud job was already running, and its URL had expired by then.
 
 ### Two notes on FTPS
 

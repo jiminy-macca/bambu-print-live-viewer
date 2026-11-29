@@ -556,6 +556,16 @@ export class Printer {
 
   // ---------------------------------------------------------------- what the page gets
 
+  // The printer hands out a presigned URL to the job's own .3mf when the job came from the
+  // cloud. It is a credential with about an hour to live, so it is **not** part of status():
+  // that is served to the browser. Only the thumbnail fetcher, server side, ever sees it.
+  cloudModel() {
+    const p = this.#raw;
+    const url = typeof p.url === 'string' ? p.url : '';
+    if (!url.startsWith('https://')) return null;
+    return { url, printType: typeof p.print_type === 'string' ? p.print_type : null };
+  }
+
   status() {
     const p = this.#raw;
     const state = typeof p.gcode_state === 'string' ? p.gcode_state : null;

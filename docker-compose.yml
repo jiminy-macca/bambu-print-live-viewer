@@ -78,6 +78,10 @@ services:
       DATA_DIR: /data
       # Serve the camera only while a job is on the bed. "false" streams an idle printer too.
       CAMERA_REQUIRES_JOB: ${CAMERA_REQUIRES_JOB:-true}
+      # A cloud job's plate picture is fetched from the presigned URL the printer publishes for
+      # it — the one outbound request this service makes; everything else is on the LAN.
+      # "false" turns it off, and cloud prints then show no picture. Card prints are unaffected.
+      CLOUD_PLATE_FETCH: ${CLOUD_PLATE_FETCH:-true}
     depends_on: [cam]
     networks: [print]
     mem_limit: 128m

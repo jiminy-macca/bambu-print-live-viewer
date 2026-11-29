@@ -15,7 +15,7 @@ import { Printer } from './printer.js';
 import { JobLog, historyPath } from './jobs.js';
 import { Thumbnails } from './thumbnail.js';
 
-export const VERSION = '0.12';
+export const VERSION = '0.13';
 
 const PORT = Number(process.env.PORT || 3400);
 // Where mediamtx serves HLS, and the path name inside it.
@@ -40,15 +40,27 @@ const printer = new Printer({
 // start time is pinned the moment a print begins.
 const jobs = new JobLog({ path: historyPath() });
 
-// The sliced plate's picture, off the SD card. Only ever available for prints started from the
-// card — see thumbnail.js — so a miss is normal and silent.
+// The sliced plate's picture: off the SD card for a card print, and over HTTPS from the
+// presigned URL the printer publishes for a cloud one — see thumbnail.js. A miss is normal and
+// silent. cloudModel is passed as a function because that URL changes with every job, and it
+// is read here rather than from status() so it never reaches the browser.
 const thumbnails = new Thumbnails({
   host: process.env.BAMBU_IP,
   accessCode: process.env.BAMBU_ACCESS_CODE,
   fingerprint: process.env.BAMBU_CERT_SHA256,
   dataDir: process.env.DATA_DIR,
+  cloudModel: () => printer.cloudModel(),
+  cloudFetch: process.env.CLOUD_PLATE_FETCH !== 'false',
 });
-setInterval(() => jobs.observe(printer.status()), 2000).unref?.();
+setInterval(() => {
+  const status = printer.status();
+  jobs.observe(status);
+  // A cloud job's model URL is published once, in the job-start message, and lasts about an
+  // hour. So fetch the plate picture as soon as the job appears rather than waiting for someone
+  // to open the page — otherwise a print nobody watches in that hour loses its picture for
+  // good. forJob memoises per job, so this is a no-op once it has an answer.
+  if (status.active) thumbnails.forJob(status);
+}, 2000).unref?.();
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
 

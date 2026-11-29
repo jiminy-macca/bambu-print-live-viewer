@@ -100,8 +100,15 @@ label something oddly. All of it is in `web/printer.js`.
 
 ## What will not work on every printer
 
-- **The plate picture** needs the print to have been started **from the SD card**. FTPS only
-  exposes the card, and a cloud job's file lives in internal storage where it cannot be
-  reached. Cloud prints simply show no picture.
+- **The plate picture** comes from a different place depending on how the job was started, and
+  both work: a card print's `.3mf` is read off the SD card over FTPS, and a cloud print's is
+  read from the presigned HTTPS URL the printer publishes for it. That second one is **the only
+  request this service makes off your own network** — set `CLOUD_PLATE_FETCH=false` to stop it,
+  and cloud prints then show no picture.
+
+  Two limits on the cloud route, both in the printer's gift rather than fixable here: the URL
+  is published **once**, in the job-start message, and lasts about **an hour**. So the picture
+  is fetched as soon as the job appears, and a server that was not running when the job started
+  cannot get it at all.
 - **The warning labels** are a short table of HMS codes that have been seen and checked against
   the wiki. Anything else shows its code and links out, which is still useful.
