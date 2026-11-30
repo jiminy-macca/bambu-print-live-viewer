@@ -21,6 +21,12 @@
 //
 // Serving from a local file is also what lets the page seek, since only a file on disk can
 // answer Range requests sensibly.
+//
+// Videos are filed under the print's END TIME, not its job key. A print started without a cloud
+// task behind it reports job_id "0", and every one of them reports the same "0" — so keying on
+// that would file every LAN print's video under one entry and show the newest of them against
+// all of them. The end time is unique to the millisecond and is already what the matching is
+// built on.
 
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -53,7 +59,8 @@ export class Timelapses {
   #opts;
   #dir;
   #indexFile;
-  // key -> filename, for everything collected. Persisted, so a restart does not forget.
+  // end time (as a string) -> filename, for everything collected. Persisted, so a restart
+  // does not forget.
   #have = new Map();
   #loaded = null;
   #listed = { at: 0, videos: [] };
@@ -84,7 +91,11 @@ export class Timelapses {
       } catch {
         return;
       }
-      for (const [key, name] of Object.entries(raw || {})) {
+      // Version 1 filed videos under the job key; anything without the marker is ignored and
+      // re-filed under the end time instead. That costs one listing — the files themselves are
+      // already on disk and are not fetched again.
+      if (raw?.v !== 2 || !raw.byEnd) return;
+      for (const [key, name] of Object.entries(raw.byEnd)) {
         if (typeof name !== 'string' || !VIDEO_RE.test(name)) continue;
         try {
           const st = await fsp.stat(path.join(this.#dir, name));
@@ -98,7 +109,10 @@ export class Timelapses {
   async #save() {
     try {
       await fsp.mkdir(this.#dir, { recursive: true });
-      await fsp.writeFile(this.#indexFile, JSON.stringify(Object.fromEntries(this.#have), null, 1));
+      await fsp.writeFile(
+        this.#indexFile,
+        JSON.stringify({ v: 2, byEnd: Object.fromEntries(this.#have) }, null, 1),
+      );
     } catch { /* the videos are still there; the index rebuilds on the next collection */ }
   }
 
@@ -136,9 +150,9 @@ export class Timelapses {
     return this.#listing;
   }
 
-  // key -> video on the card, for the prints given. Each video is claimed by at most one print:
-  // the pairs are taken in order of how well they agree, so a near-miss cannot steal a video
-  // from the print it actually belongs to.
+  // end time -> video on the card, for the prints given. Each video is claimed by at most one
+  // print: the pairs are taken in order of how well they agree, so a near-miss cannot steal a
+  // video from the print it actually belongs to.
   async index(prints, { fresh = false } = {}) {
     const videos = await this.#videos(fresh);
     const out = new Map();
@@ -146,10 +160,10 @@ export class Timelapses {
 
     const pairs = [];
     for (const p of prints) {
-      if (!p.key || !p.endedAt) continue;
+      if (!p.endedAt) continue;
       for (const v of videos) {
         const off = Math.abs(v.endedAt - p.endedAt);
-        if (off <= TOLERANCE) pairs.push({ key: p.key, v, off });
+        if (off <= TOLERANCE) pairs.push({ key: String(p.endedAt), v, off });
       }
     }
     pairs.sort((a, b) => a.off - b.off);
@@ -162,8 +176,8 @@ export class Timelapses {
     return out;
   }
 
-  // The keys already held locally. Answering the history from this means the common case costs
-  // no FTPS session at all.
+  // The end times already held locally. Answering the history from this means the common case
+  // costs no FTPS session at all.
   async known() {
     await this.#load();
     return new Set(this.#have.keys());
@@ -178,15 +192,15 @@ export class Timelapses {
     const now = Date.now();
 
     for (const p of prints) {
-      if (!p.key || !p.endedAt || this.#have.has(p.key)) continue;
+      if (!p.endedAt || this.#have.has(String(p.endedAt))) continue;
       const limit = now - p.endedAt <= COLLECT_WINDOW ? MAX_TRIES : BACKFILL_TRIES;
-      const state = this.#tries.get(p.key) || { n: 0, next: 0 };
+      const state = this.#tries.get(String(p.endedAt)) || { n: 0, next: 0 };
       if (state.n >= limit || now < state.next) continue;
 
       state.n += 1;
       // 10s, 20s, 40s … up to five minutes between goes.
       state.next = now + Math.min(300_000, 10_000 * 2 ** (state.n - 1));
-      this.#tries.set(p.key, state);
+      this.#tries.set(String(p.endedAt), state);
 
       this.#collecting = true;
       try {
@@ -200,25 +214,26 @@ export class Timelapses {
 
   async #collectOne(print) {
     // A fresh listing, not the cached one: this is looking for a file that has just appeared.
-    const video = (await this.index([print], { fresh: true })).get(print.key);
+    const id = String(print.endedAt);
+    const video = (await this.index([print], { fresh: true })).get(id);
     if (!video) return;
     const file = await this.#ensure(video.name, `${DIR}/${video.name}`, video.bytes);
     if (!file) return;
     // Best effort — a missing poster frame costs nothing but a blank first frame.
     await this.#ensure(video.name.replace(/\.mp4$/i, '.jpg'), `${DIR}/thumbnail/${video.name.replace(/\.mp4$/i, '.jpg')}`, 0);
-    this.#have.set(print.key, video.name);
+    this.#have.set(id, video.name);
     await this.#save();
   }
 
   // The video for one print. Served from the store when it is there, which is the normal case
   // once collection has run; otherwise fetched from the card now. null means this print has no
   // video, which is the right answer for one sliced without a timelapse.
-  async file(key, prints) {
-    return this.#local(key, prints, false);
+  async file(id, prints) {
+    return this.#local(id, prints, false);
   }
 
-  async poster(key, prints) {
-    return this.#local(key, prints, true);
+  async poster(id, prints) {
+    return this.#local(id, prints, true);
   }
 
   async #local(key, prints, wantPoster) {

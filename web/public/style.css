@@ -680,3 +680,96 @@ button#notify[data-on="yes"] { border-color: #27543a; color: var(--live); }
   .tool svg { height: 2.1rem; }
   .carriage { padding: 0.4rem 0.3rem 0.3rem; }
 }
+
+/* ---------------------------------------------------------------- sensor history */
+
+dialog#sensors {
+  width: min(52rem, calc(100vw - 2rem));
+  max-height: min(86svh, 50rem);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--text);
+  padding: 0;
+  overflow: hidden;
+}
+dialog#sensors::backdrop { background: rgb(0 0 0 / 0.6); }
+/* As with the history dialog: [open] only, or this would beat the UA's
+   dialog:not([open]) { display: none } and the thing would never close. */
+dialog#sensors[open] { display: flex; flex-direction: column; }
+#sensors-body { padding: 0.25rem 1rem 1rem; overflow-y: auto; flex: 1 1 auto; min-height: 0; }
+
+/* The time range, in one row above the charts. */
+.range { display: flex; gap: 0.3rem; margin-left: auto; }
+.range-btn {
+  min-height: 0;
+  padding: 0.15rem 0.55rem;
+  font-size: 0.85rem;
+  border-radius: 6px;
+  color: var(--muted);
+}
+.range-btn[data-on="yes"] { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); font-weight: 700; }
+
+.sensor-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  padding: 0.5rem 0 0.25rem;
+  font-size: 0.85rem;
+}
+
+.chart { padding: 0.6rem 0 0.9rem; border-bottom: 1px solid #222835; }
+.chart:last-child { border-bottom: 0; }
+.chart-head {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 0.9rem;
+  margin-bottom: 0.2rem;
+}
+.chart-head h3 { margin: 0; font-size: 0.95rem; font-weight: 600; }
+
+.legend { display: flex; flex-wrap: wrap; gap: 0.2rem 0.8rem; font-size: 0.8rem; color: var(--muted); }
+.legend-item { display: inline-flex; align-items: center; gap: 0.3rem; }
+.legend-swatch {
+  width: 0.65rem; height: 0.65rem; border-radius: 3px;
+  display: inline-block; flex: 0 0 auto;
+}
+
+.chart-plot { position: relative; }
+/* The height comes from the element's own style attribute, set when it is drawn; the viewBox
+   is built to match, so nothing is stretched. */
+.chart-svg { display: block; width: 100%; touch-action: pan-y; }
+/* Recessive grid and axes: the data is the only thing meant to carry weight. */
+.chart-svg .c-grid { stroke: var(--border); stroke-width: 1; opacity: 0.55; }
+.chart-svg .c-axis { fill: var(--muted); font-size: 10px; }
+.chart-svg .c-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart-svg .c-tag { font-size: 10px; font-weight: 600; }
+.chart-svg .c-cross { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; }
+/* A ring in the surface colour, so a dot sitting on another line still reads as one mark. */
+.chart-svg .c-dot { stroke: var(--panel); stroke-width: 2; }
+
+.chart-tip {
+  position: absolute; top: 0; pointer-events: none;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.35rem 0.5rem;
+  font-size: 0.8rem;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.45);
+  z-index: 2;
+}
+.chart-tip[hidden] { display: none; }
+.tip-when { color: var(--muted); margin-bottom: 0.15rem; }
+.tip-row { display: flex; align-items: center; gap: 0.35rem; }
+.tip-name { color: var(--muted); }
+.tip-val { margin-left: auto; font-variant-numeric: tabular-nums; }
+
+.sensor-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+.sensor-table th { text-align: left; color: var(--muted); font-weight: 600; padding: 0.35rem 0.5rem 0.35rem 0; border-bottom: 1px solid var(--border); }
+.sensor-table td { padding: 0.3rem 0.5rem 0.3rem 0; border-bottom: 1px solid #222835; font-variant-numeric: tabular-nums; }
+.sensor-table td:first-child { display: flex; align-items: center; gap: 0.4rem; font-variant-numeric: normal; }
+.sensor-table th:not(:first-child), .sensor-table td:not(:first-child) { text-align: right; }
+
+@media (max-width: 560px) {
+  /* Title and Close on one line, the time range on its own below — rather than Close being
+     pushed onto a line of its own by the range buttons. */
+  .dialog-head { flex-wrap: wrap; }
+  #sensors .range { order: 3; width: 100%; margin-left: 0; }
+}

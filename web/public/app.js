@@ -934,7 +934,9 @@ async function toggleTimelapse(print, row, button) {
     if (other !== row) closeTimelapse(other);
   }
 
-  const url = `/api/timelapse/${encodeURIComponent(print.key)}`;
+  // Addressed by end time, not job key — see timelapse.js: every print started without a
+  // cloud task reports the same job_id of "0".
+  const url = `/api/timelapse/${encodeURIComponent(print.endedAt)}`;
   button.disabled = true;
   button.textContent = 'Fetching…';
   try {
@@ -1060,3 +1062,407 @@ function checkFinished(s) {
 }
 
 paintNotifyButton();
+
+// ---------------------------------------------------------------- sensor history
+//
+// The printer only reports "now", so the server writes these down as they happen; this draws
+// what it has. Plain SVG, like everything else here — no charting library.
+//
+// Humidity and temperature get separate charts on purpose. They share a time axis and nothing
+// else, and two scales on one pair of axes invents a relationship that is not in the data.
+
+const sensorsDialog = document.getElementById('sensors');
+const sensorsBtn = document.getElementById('sensors-btn');
+const sensorsClose = document.getElementById('sensors-close');
+const sensorsBody = document.getElementById('sensors-body');
+const sensorRange = document.getElementById('sensor-range');
+
+// Fixed order, assigned per series and never cycled. These five are checked for colour-vision
+// separation against this page's panel colour; adding a sixth means checking again.
+const SERIES_COLOURS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b'];
+
+// suggest forces a range to always be in view; minSpan stops a flat line being magnified into
+// dramatic noise. Humidity is deliberately NOT pinned to 0-100: a desiccant box lives between
+// about 5% and 25%, and the drift across that band is the whole reason to chart it. Filament
+// is pinned, because a spool running from full to empty is the story there.
+const CHARTS = [
+  { group: 'humidity', title: 'AMS humidity', unit: '%', suggest: null, minSpan: 10, clamp: [0, 100] },
+  { group: 'amstemp', title: 'AMS temperature', unit: '°C', suggest: null, minSpan: 5 },
+  { group: 'temps', title: 'Hotends, bed and chamber', unit: '°C', suggest: null, minSpan: 20 },
+  { group: 'filament', title: 'Filament remaining', unit: '%', suggest: [0, 100], clamp: [0, 100] },
+];
+
+const RANGES = [
+  { hours: 6, label: '6h' },
+  { hours: 24, label: '24h' },
+  { hours: 24 * 7, label: '7d' },
+  { hours: 24 * 30, label: '30d' },
+];
+
+let sensorHours = 24;
+let sensorTable = false;
+
+// Round numbers for an axis: 1, 2, 2.5 or 5 times a power of ten.
+function niceStep(span, count) {
+  const rough = span / Math.max(1, count);
+  const mag = 10 ** Math.floor(Math.log10(rough) || 0);
+  for (const m of [1, 2, 2.5, 5, 10]) if (mag * m >= rough) return mag * m;
+  return mag * 10;
+}
+
+function axisTimes(from, to) {
+  const span = to - from;
+  const day = 86_400_000;
+  const step = span > 20 * day ? 5 * day
+    : span > 5 * day ? day
+      : span > 2 * day ? 12 * 3_600_000
+        : span > 12 * 3_600_000 ? 6 * 3_600_000
+          : span > 4 * 3_600_000 ? 3_600_000
+            : 30 * 60_000;
+  const out = [];
+  // Start on a round boundary in local time, so labels read 12:00 rather than 12:07.
+  const first = new Date(from);
+  first.setSeconds(0, 0);
+  first.setMinutes(0);
+  let t = first.getTime();
+  while (t < from) t += step;
+  for (; t <= to; t += step) out.push(t);
+  return out;
+}
+
+const fmtAxisTime = (t, span) => {
+  const d = new Date(t);
+  if (span > 2 * 86_400_000) return d.toLocaleDateString([], { day: 'numeric', month: 'short' });
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+};
+
+// A gap longer than this means the server was not running or the printer was unreachable, and
+// the line breaks rather than being drawn straight across time nobody observed. It has to be
+// measured against the server's thinning bucket, not a fixed number of minutes: over a week the
+// bucket is about twenty minutes on its own, and a fixed threshold broke every single segment.
+const GAP_FLOOR = 20 * 60_000;
+const gapLimit = (bucket) => Math.max(GAP_FLOOR, (bucket || 0) * 3);
+
+// width/height are the real pixel size of the plot. The viewBox is set to match, so the SVG
+// scales 1:1 and the labels are never squashed — a fixed viewBox stretched to fit condenses
+// text horizontally whenever the box is not the shape it was drawn at.
+function drawChart({ title, unit, suggest, minSpan, clamp, series, from, to, bucket, width, height }) {
+  const GAP = gapLimit(bucket);
+  const wrap = el('div', 'chart');
+  const head = el('div', 'chart-head');
+  head.append(el('h3', null, title));
+  wrap.append(head);
+
+  const drawn = series.filter((s) => s.points.length);
+  if (!drawn.length) {
+    wrap.append(el('p', 'dim', 'Nothing recorded for this period yet.'));
+    return wrap;
+  }
+
+  // A legend whenever there is more than one line; with four or fewer the lines are labelled
+  // directly as well, so identity never rests on colour alone.
+  const direct = drawn.length <= 4;
+  if (drawn.length > 1) {
+    const legend = el('div', 'legend');
+    for (const s of drawn) {
+      const item = el('span', 'legend-item');
+      const swatch = el('span', 'legend-swatch');
+      swatch.style.background = s.colour;
+      item.append(swatch, el('span', null, s.label));
+      legend.append(item);
+    }
+    head.append(legend);
+  }
+
+  const W = Math.max(320, Math.round(width));
+  const H = height;
+  const padL = 42;
+  // Room for the end-of-line labels, but never more than a third of a narrow chart.
+  const padR = direct ? Math.min(108, Math.round(W / 3)) : 14;
+  const padT = 10;
+  const padB = 22;
+
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const s of drawn) for (const [, v] of s.points) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  if (suggest) { lo = Math.min(lo, suggest[0]); hi = Math.max(hi, suggest[1]); }
+  const span = Math.max(minSpan || 1, 1);
+  if (hi - lo < span) {
+    const mid = (hi + lo) / 2;
+    lo = mid - span / 2;
+    hi = mid + span / 2;
+  }
+  // Never show an impossible reading: a percentage has nowhere below zero to go.
+  if (clamp) { lo = Math.max(lo, clamp[0]); hi = Math.min(hi, clamp[1]); }
+  const step = niceStep(hi - lo, 4);
+  lo = Math.floor(lo / step) * step;
+  hi = Math.ceil(hi / step) * step;
+
+  const x = (t) => padL + ((t - from) / (to - from || 1)) * (W - padL - padR);
+  const y = (v) => padT + (1 - (v - lo) / (hi - lo || 1)) * (H - padT - padB);
+
+  const svg = svgEl('svg', {
+    viewBox: `0 0 ${W} ${H}`, class: 'chart-svg', style: `height:${H}px`,
+    role: 'img', 'aria-label': `${title}, ${drawn.map((s) => s.label).join(', ')}`,
+  });
+
+  // Grid and the value axis, both recessive.
+  for (let v = lo; v <= hi + 1e-9; v += step) {
+    svg.append(svgEl('line', { x1: padL, x2: W - padR, y1: y(v), y2: y(v), class: 'c-grid' }));
+    const label = svgEl('text', { x: padL - 6, y: y(v) + 4, class: 'c-axis', 'text-anchor': 'end' });
+    label.textContent = `${Math.round(v * 10) / 10}${unit === '°C' ? '' : unit}`;
+    svg.append(label);
+  }
+  const ticks = axisTimes(from, to);
+  // Roughly 70px a label; drop every other one rather than let them collide.
+  const everyNth = Math.max(1, Math.ceil(ticks.length / Math.max(2, Math.floor((W - padL - padR) / 70))));
+  for (const [i, t] of ticks.entries()) {
+    if (i % everyNth) continue;
+    const label = svgEl('text', { x: x(t), y: H - 6, class: 'c-axis', 'text-anchor': 'middle' });
+    label.textContent = fmtAxisTime(t, to - from);
+    svg.append(label);
+  }
+
+  for (const s of drawn) {
+    let run = [];
+    const flush = () => {
+      if (run.length > 1) {
+        svg.append(svgEl('polyline', {
+          points: run.map(([t, v]) => `${x(t)},${y(v)}`).join(' '),
+          class: 'c-line', stroke: s.colour,
+        }));
+      } else if (run.length === 1) {
+        svg.append(svgEl('circle', { cx: x(run[0][0]), cy: y(run[0][1]), r: 2.5, fill: s.colour }));
+      }
+      run = [];
+    };
+    for (const p of s.points) {
+      if (run.length && p[0] - run[run.length - 1][0] > GAP) flush();
+      run.push(p);
+    }
+    flush();
+  }
+
+  if (direct) {
+    // End-of-line labels, pushed apart where two lines finish at nearly the same height.
+    const tags = drawn
+      .map((s) => ({ s, at: y(s.points[s.points.length - 1][1]) }))
+      .sort((a, b) => a.at - b.at);
+    for (let i = 1; i < tags.length; i++) {
+      if (tags[i].at - tags[i - 1].at < 13) tags[i].at = tags[i - 1].at + 13;
+    }
+    for (const { s, at } of tags) {
+      const last = s.points[s.points.length - 1];
+      const text = svgEl('text', { x: W - padR + 6, y: Math.min(at + 4, H - padB), class: 'c-tag', fill: s.colour });
+      const short = s.label.length > 16 ? `${s.label.slice(0, 15)}…` : s.label;
+      text.textContent = `${short} ${Math.round(last[1] * 10) / 10}${unit === '°C' ? '°' : unit}`;
+      svg.append(text);
+    }
+  }
+
+  // The hover layer: a crosshair, a dot on each line, and the exact numbers.
+  const cross = svgEl('line', { y1: padT, y2: H - padB, class: 'c-cross', visibility: 'hidden' });
+  svg.append(cross);
+  const dots = drawn.map((s) => {
+    const dot = svgEl('circle', { r: 4, fill: s.colour, class: 'c-dot', visibility: 'hidden' });
+    svg.append(dot);
+    return dot;
+  });
+
+  const plot = el('div', 'chart-plot');
+  const tip = el('div', 'chart-tip');
+  tip.hidden = true;
+  plot.append(svg, tip);
+  wrap.append(plot);
+
+  const hide = () => {
+    cross.setAttribute('visibility', 'hidden');
+    for (const d of dots) d.setAttribute('visibility', 'hidden');
+    tip.hidden = true;
+  };
+  const move = (ev) => {
+    const box = plot.getBoundingClientRect();
+    const px = ((ev.clientX - box.left) / box.width) * W;
+    if (px < padL || px > W - padR) return hide();
+    const t = from + ((px - padL) / (W - padL - padR)) * (to - from);
+    cross.setAttribute('x1', px);
+    cross.setAttribute('x2', px);
+    cross.setAttribute('visibility', 'visible');
+
+    const rows = [];
+    drawn.forEach((s, i) => {
+      // Nearest reading in time, and only if it is close enough to be about this moment.
+      let best = null;
+      for (const p of s.points) {
+        if (!best || Math.abs(p[0] - t) < Math.abs(best[0] - t)) best = p;
+      }
+      if (!best || Math.abs(best[0] - t) > Math.max(GAP, (to - from) / 40)) {
+        dots[i].setAttribute('visibility', 'hidden');
+        return;
+      }
+      dots[i].setAttribute('cx', x(best[0]));
+      dots[i].setAttribute('cy', y(best[1]));
+      dots[i].setAttribute('visibility', 'visible');
+      rows.push({ s, v: best[1], t: best[0] });
+    });
+    if (!rows.length) return hide();
+
+    tip.replaceChildren();
+    tip.append(el('div', 'tip-when', new Date(rows[0].t).toLocaleString([], {
+      day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+    })));
+    for (const r of rows) {
+      const line = el('div', 'tip-row');
+      const sw = el('span', 'legend-swatch');
+      sw.style.background = r.s.colour;
+      line.append(sw, el('span', 'tip-name', r.s.label), el('span', 'tip-val', `${Math.round(r.v * 10) / 10}${unit === '°C' ? '°C' : unit}`));
+      tip.append(line);
+    }
+    tip.hidden = false;
+    // Flip to the other side of the pointer near the right edge so it stays on screen.
+    const left = ev.clientX - box.left;
+    tip.style.left = `${left > box.width * 0.6 ? left - tip.offsetWidth - 14 : left + 14}px`;
+    tip.style.top = '6px';
+    return undefined;
+  };
+  plot.addEventListener('pointermove', move);
+  plot.addEventListener('pointerleave', hide);
+
+  return wrap;
+}
+
+// The same numbers as a table, for anyone who would rather read them than a line — and for a
+// screen reader, which cannot do anything with a polyline.
+function drawTable(charts) {
+  const table = el('table', 'sensor-table');
+  const head = document.createElement('thead');
+  const hrow = document.createElement('tr');
+  hrow.append(el('th', null, 'Reading'), el('th', null, 'Now'), el('th', null, 'Low'), el('th', null, 'High'), el('th', null, 'Points'));
+  head.append(hrow);
+  table.append(head);
+  const body = document.createElement('tbody');
+  for (const chart of charts) {
+    for (const s of chart.series) {
+      if (!s.points.length) continue;
+      const values = s.points.map(([, v]) => v);
+      const row = document.createElement('tr');
+      const name = el('td', null, s.label);
+      const sw = el('span', 'legend-swatch');
+      sw.style.background = s.colour;
+      name.prepend(sw);
+      const u = chart.unit === '°C' ? '°C' : chart.unit;
+      row.append(
+        name,
+        el('td', null, `${values[values.length - 1]}${u}`),
+        el('td', null, `${Math.min(...values)}${u}`),
+        el('td', null, `${Math.max(...values)}${u}`),
+        el('td', null, String(s.points.length)),
+      );
+      body.append(row);
+    }
+  }
+  table.append(body);
+  return table;
+}
+
+function renderSensors(data) {
+  sensorsBody.replaceChildren();
+  const meta = data.meta || {};
+  const charts = CHARTS.map((spec) => {
+    // Colour comes from the key's fixed position among its group's keys, not from how many
+    // happen to have data — so changing the time range never repaints a line.
+    const keys = Object.keys(meta).filter((k) => meta[k].group === spec.group).sort();
+    return {
+      ...spec,
+      series: keys.map((k, i) => ({
+        key: k,
+        label: meta[k].label || k,
+        colour: SERIES_COLOURS[i % SERIES_COLOURS.length],
+        points: data.series[k] || [],
+      })),
+    };
+  });
+
+  if (!charts.some((c) => c.series.some((s) => s.points.length))) {
+    sensorsBody.append(el('p', 'dim', 'Nothing recorded yet — readings are logged from now on.'));
+    return;
+  }
+
+  const toggle = el('button', 'tl-btn', sensorTable ? 'Show charts' : 'Show numbers');
+  toggle.type = 'button';
+  toggle.addEventListener('click', () => {
+    sensorTable = !sensorTable;
+    renderSensors(data);
+  });
+  const bar = el('div', 'sensor-bar');
+  bar.append(el('span', 'dim', `${new Date(data.from).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} → now`), toggle);
+  sensorsBody.append(bar);
+
+  if (sensorTable) {
+    sensorsBody.append(drawTable(charts));
+    return;
+  }
+  // Drawn at the size it is actually shown at, which is why a resize re-renders.
+  const style = getComputedStyle(sensorsBody);
+  const width = sensorsBody.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  const height = window.matchMedia('(max-width: 560px)').matches ? 150 : 190;
+  for (const chart of charts) {
+    sensorsBody.append(drawChart({
+      ...chart, from: data.from, to: data.to, bucket: data.bucket, width, height,
+    }));
+  }
+}
+
+function paintRangeButtons() {
+  sensorRange.replaceChildren();
+  for (const r of RANGES) {
+    const b = el('button', 'range-btn', r.label);
+    b.type = 'button';
+    if (r.hours === sensorHours) b.dataset.on = 'yes';
+    b.addEventListener('click', () => {
+      if (sensorHours === r.hours) return;
+      sensorHours = r.hours;
+      paintRangeButtons();
+      loadSensors().catch(() => {});
+    });
+    sensorRange.append(b);
+  }
+}
+
+let sensorData = null;
+
+async function loadSensors() {
+  const res = await fetch(`/api/trends?hours=${sensorHours}`, { cache: 'no-store' });
+  sensorData = await res.json();
+  renderSensors(sensorData);
+}
+
+// The charts are drawn at a fixed pixel size, so a window resize means redrawing them. Only
+// when the width actually moves, and only while the dialog is open.
+let sensorWidth = 0;
+let sensorRedraw = null;
+new ResizeObserver(() => {
+  if (!sensorsDialog.open || !sensorData) return;
+  const w = sensorsBody.clientWidth;
+  if (Math.abs(w - sensorWidth) < 8) return;
+  sensorWidth = w;
+  clearTimeout(sensorRedraw);
+  sensorRedraw = setTimeout(() => renderSensors(sensorData), 120);
+}).observe(sensorsBody);
+
+async function openSensors() {
+  sensorsBody.replaceChildren(el('p', 'dim', 'Loading…'));
+  paintRangeButtons();
+  sensorsDialog.showModal();
+  try {
+    await loadSensors();
+  } catch {
+    sensorsBody.replaceChildren(el('p', 'dim', 'Could not read the sensor history.'));
+  }
+}
+
+sensorsBtn.addEventListener('click', openSensors);
+sensorsClose.addEventListener('click', () => sensorsDialog.close());
+sensorsDialog.addEventListener('click', (e) => {
+  if (e.target === sensorsDialog) sensorsDialog.close();
+});

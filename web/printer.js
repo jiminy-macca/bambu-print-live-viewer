@@ -279,12 +279,36 @@ export class Printer {
     return items;
   }
 
+  // Which AMS slots are actually feeding, as a set of (unitId << 8) | slotId.
+  //
+  // device.extruder.info[].snow is the slot that extruder is drawing from, packed that way:
+  // the AMS HT reports id 128 and reads 0x8000, a four-slot unit at id 0 reads its slot number,
+  // and 0xffff means nothing is loaded. One entry per extruder, so an H2 can legitimately be
+  // feeding from two slots at once.
+  //
+  // This is the only field that tells the truth here. The top-level ams.tray_now — along with
+  // tray_pre and tray_tar — sat at "0" right through a print fed entirely from the AMS HT,
+  // which lit up the first spool of the other unit on the page. Returns null on a printer with
+  // no extruder block at all, where tray_now is still the best there is.
+  #feeding() {
+    const info = this.#raw.device?.extruder?.info;
+    if (!Array.isArray(info) || !info.length) return null;
+    const slots = new Set();
+    for (const e of info) {
+      const snow = this.#num(e?.snow);
+      if (snow == null || snow === 0xffff) continue;
+      slots.add(snow);
+    }
+    return slots;
+  }
+
   // Every spool the printer can see, grouped by AMS unit.
   #ams() {
     const a = this.#raw.ams;
     const units = a?.ams;
     if (!Array.isArray(units) || !units.length) return [];
     const now = Number(a.tray_now);
+    const feeding = this.#feeding();
 
     return units.map((u) => {
       const unitId = Number(u.id);
@@ -297,10 +321,12 @@ export class Printer {
         temp: u.temp != null && u.temp !== '' ? Number(u.temp) : null,
         trays: trays.map((t) => {
           const trayId = Number(t.id);
-          // tray_now is a global slot number: unit * 4 + slot on a four-slot AMS. A
-          // single-slot unit (the one reporting id 128) appears to be its own id. Both are
-          // checked because only the four-slot case could be confirmed on this printer.
-          const active = now === unitId * 4 + trayId || (trays.length === 1 && now === unitId);
+          // Where the extruders say they are feeding from, and only if the printer does not
+          // report extruders does this fall back to tray_now as a global slot number
+          // (unit * 4 + slot on a four-slot AMS, or the unit's own id for a single-slot one).
+          const active = feeding
+            ? feeding.has((unitId << 8) | trayId)
+            : now === unitId * 4 + trayId || (trays.length === 1 && now === unitId);
           const colour = typeof t.tray_color === 'string' ? t.tray_color.slice(0, 6) : null;
           const empty = !t.tray_type && !t.tray_sub_brands;
           return {

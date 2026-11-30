@@ -242,6 +242,35 @@ heating nozzle that gives it away: `11141156` is `0xAA0024`, meaning target 170,
 nozzle and bed and only needs this for the chamber, but anything new taken from `print.device`
 has to go through it.
 
+### Which spool is feeding, and why `ams.tray_now` is no use
+
+The obvious field is the wrong one. `ams.tray_now` is documented everywhere as the loaded slot
+as a global number — unit × 4 + slot — and on this printer it is simply **stale**. Through an
+entire print fed from the AMS HT it read `"0"`, as did `tray_pre` and `tray_tar`, so the page
+lit up slot 1 of the *other* unit: green PETG highlighted as feeding while the printer was
+running black ABS at 270°C.
+
+The truth is one level down, per extruder:
+
+| Field | What it is |
+|---|---|
+| `device.extruder.info[].snow` | the slot that extruder is drawing from **now** |
+| `…spre` / `…star` | the previous and target slot, same encoding |
+
+`snow` packs the AMS unit's own id and the slot as `(unitId << 8) | slotId`. The AMS HT reports
+`id: 128` and reads `0x8000`; a four-slot unit at id 0 reads its plain slot number; `0xffff`
+means nothing is loaded. There is one entry per extruder, so an H2 can legitimately be feeding
+from two slots at once and the page marks both.
+
+Corroboration, in case this ever needs re-checking: the feeding tray reported `state: 27` while
+every idle one reported `11`, and the extruder drawing from it had a packed temperature
+decoding to 270/270 — ABS, not the PETG `tray_now` was pointing at.
+
+The one case this cannot distinguish is a **second four-slot unit**: `(1 << 8) | 0` is 256,
+while the global numbering would call that slot 4, and there is only one four-slot unit here to
+test with. A printer that reports no `device.extruder` block at all — an X1, P1 or A1 — falls
+back to `tray_now`, which is all those have and is presumably fine on a single-extruder machine.
+
 ### Four things in here that are not verified
 
 Everything else on the page was read off the printer and checked. These three could not be, and
@@ -410,6 +439,8 @@ Work down this list; each step is independent of the ones below it.
   cannot be had. See *The plate picture* below.
 - **The printer's timelapse videos are watchable from the history**, read off the same SD card.
   See *Timelapse videos* below.
+- **The sensors are logged and charted** — AMS humidity and temperature, filament remaining,
+  hotends, bed and chamber. See *Sensor history* below.
 - **Still on the table:** `print.gcode_file_prepare_percent`, for download progress before a
   cloud print begins.
 
@@ -538,10 +569,16 @@ window is for a card still flushing. A print that had already ended before the s
 gets two attempts rather than ten — that is a backfill of whatever is still on the card, not
 something worth retrying for half an hour.
 
-What has been collected is remembered in `<DATA_DIR>/timelapse/index.json`, a plain job-key →
-filename map, so a restart does not forget and does not re-download. It is reconciled against
-the files actually present on load, so emptying the directory by hand cannot leave the index
-claiming videos that are gone.
+What has been collected is remembered in `<DATA_DIR>/timelapse/index.json`, so a restart does
+not forget and does not re-download. It is reconciled against the files actually present on
+load, so emptying the directory by hand cannot leave the index claiming videos that are gone.
+
+**Videos are filed under the print's end time, not its job key.** A print started without a
+cloud task behind it reports `job_id` `"0"` — and so does every other one, so keying on that
+filed every such print's video under a single entry and showed the newest of them against all
+of them. The end time is unique to the millisecond and is already what the matching is built
+on, so it is what `/api/timelapse/<end>.mp4` is addressed by too. The index carries `"v": 2`;
+an older file is ignored and re-filed, which costs one directory listing and no downloads.
 
 Serving from a local file is also **what makes seeking work**: a `<video>` that cannot be given
 byte ranges cannot be scrubbed, and only a file on disk can answer `Range` with
@@ -587,6 +624,53 @@ takes the height the head leaves (`flex: 1 1 auto; min-height: 0`), so it scroll
 whatever height the dialog has. Note the rule is `dialog#history[open] { display: flex }` — an
 unconditional `display` on a `<dialog>` beats the UA's `dialog:not([open]) { display: none }`
 and the dialog would never close, which is the same trap as the `[hidden]` one above.
+
+### Sensor history
+
+The printer only ever reports *now*. Anything about yesterday has to be written down as it
+happens, so `trends.js` samples the same status the page reads and appends it to a log; the
+**Sensors** button draws it.
+
+What is recorded, all of it on the same clock:
+
+| Series | Where it comes from |
+|---|---|
+| AMS humidity, per unit | `ams.ams[].humidity_raw` — the real percentage, not the 1–5 level |
+| AMS temperature, per unit | `ams.ams[].temp` |
+| Filament remaining, per spool | `ams.ams[].tray[].remain` |
+| Hotend temperature, per extruder | `device.extruder.info[].temp`, unpacked |
+| Bed and chamber | the same two the page shows |
+
+**It samples every 30 seconds but only writes when something moved** — 0.3°C, 1% humidity, 1%
+remaining — with a heartbeat line every ten minutes regardless, so a flat stretch is a recorded
+fact rather than a hole. A quiet printer costs a handful of lines an hour instead of 120. One
+file per day under `<DATA_DIR>/trends/`, which makes both reading a range and expiring old data
+a matter of picking filenames; 30 days are kept.
+
+`/api/trends?hours=N` thins each series to at most 500 points — the plot is about 530px wide,
+so more than that is detail nobody can see — by keeping the **last real reading** in each
+bucket rather than averaging, so every point drawn is a value the printer actually reported.
+
+Three things about the charts that are deliberate:
+
+- **Humidity and temperature are separate charts.** They share a time axis and nothing else.
+  Two scales on one pair of axes invents a relationship that is not in the data.
+- **Humidity is not pinned to 0–100%.** A desiccant box lives between about 5% and 25%, and the
+  drift across that band is the entire reason to chart it; pinned to 0–100 it is a flat line in
+  the bottom fifth. Filament remaining *is* pinned, because a spool running from full to empty
+  is the story there.
+- **A gap in the data breaks the line** rather than being drawn straight across hours nobody
+  observed. The threshold has to be measured against the server's thinning bucket, not a fixed
+  number of minutes: over a week the bucket is about twenty minutes on its own, and a fixed
+  twenty-minute threshold broke every single segment into its own polyline.
+
+The series colours are the first five of a fixed order, checked with the data-viz validator
+against this page's panel colour (`#161a22`) — lightness band, chroma floor, colour-vision
+separation and contrast all pass, worst adjacent pair ΔE 11.1 under protanopia. A sixth series
+means checking again rather than picking a nice-looking hue. Colour follows the series' fixed
+position among its group's keys, not how many happen to have data, so changing the time range
+never repaints a line. Every chart has a legend; those with four or fewer lines are labelled
+directly as well, and *Show numbers* gives the same data as a table.
 
 ### Two notes on FTPS
 

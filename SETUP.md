@@ -60,7 +60,8 @@ Two exceptions, both set in `.env`:
 `DATA_PATH` also holds the collected timelapse videos, which is the only part of this that uses
 real disk. Each print's video is fetched off the card when the print ends and kept, so the page
 plays them without the printer; it is capped at the 12 most recent and 1 GiB, which comfortably
-covers the ten prints the history shows.
+covers the ten prints the history shows. The sensor log lives there too and is far smaller — it
+writes only when a reading moves, and keeps 30 days.
 
 ## 3. Start it
 
@@ -123,5 +124,10 @@ label something oddly. All of it is in `web/printer.js`.
   is not the one that timestamps them, and on this printer the names run nearly three hours
   off. If your printer's history shows a video against the wrong print, that matching is in
   `timelapse.js` and the tolerance is a named constant.
+- **Which spool is feeding** is read from `device.extruder.info[].snow`, because this printer's
+  `ams.tray_now` is stale — it sat on slot 1 of the first unit through a print fed entirely from
+  another one. A printer that reports no extruder block (X1, P1, A1) falls back to `tray_now`.
+  If your page highlights the wrong spool, that is the pair of fields to look at, in
+  `web/printer.js`.
 - **The warning labels** are a short table of HMS codes that have been seen and checked against
   the wiki. Anything else shows its code and links out, which is still useful.

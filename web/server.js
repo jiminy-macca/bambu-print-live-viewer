@@ -15,8 +15,9 @@ import { Printer } from './printer.js';
 import { JobLog, historyPath } from './jobs.js';
 import { Thumbnails } from './thumbnail.js';
 import { Timelapses } from './timelapse.js';
+import { Trends } from './trends.js';
 
-export const VERSION = '0.15';
+export const VERSION = '0.16';
 
 const PORT = Number(process.env.PORT || 3400);
 // Where mediamtx serves HLS, and the path name inside it.
@@ -62,6 +63,10 @@ const timelapses = new Timelapses({
   dataDir: process.env.DATA_DIR,
 });
 
+// What the sensors have been doing. The printer only ever reports "now", so the history has to
+// be written down as it happens, whether anyone is watching or not.
+const trends = new Trends({ dataDir: process.env.DATA_DIR });
+
 setInterval(() => {
   const status = printer.status();
   jobs.observe(status);
@@ -75,6 +80,7 @@ setInterval(() => {
   // it is here the history keeps playing even when the printer is off. Cheap when there is
   // nothing to do, and it backs off by itself when there is.
   timelapses.collect(jobs.recent(10)).catch(() => { /* the card can wait */ });
+  trends.observe(status).catch(() => { /* a sensor log is not worth a crash */ });
 }, 2000).unref?.();
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
@@ -325,11 +331,11 @@ async function serveMedia(req, res, file, type) {
 
 // The first request for a video fetches it off the card, which takes a few seconds for a big
 // one; the page asks with HEAD first so it can say so rather than appear to hang.
-async function serveTimelapse(req, res, key, ext) {
+async function serveTimelapse(req, res, id, ext) {
   const prints = jobs.recent(10);
   const file = ext === 'mp4'
-    ? await timelapses.file(key, prints)
-    : await timelapses.poster(key, prints);
+    ? await timelapses.file(id, prints)
+    : await timelapses.poster(id, prints);
   if (!file) return send(res, 404, { error: 'no timelapse for this print' });
   return serveMedia(req, res, file, ext === 'mp4' ? MIME['.mp4'] : MIME['.jpg']);
 }
@@ -343,7 +349,7 @@ async function serveTimelapse(req, res, key, ext) {
 async function serveHistory(req, res) {
   const prints = jobs.recent(10);
   const held = await timelapses.known().catch(() => new Set());
-  const missing = prints.some((p) => p.key && p.endedAt && !held.has(p.key));
+  const missing = prints.some((p) => p.endedAt && !held.has(String(p.endedAt)));
 
   let index = null;
   if (missing) {
@@ -353,12 +359,55 @@ async function serveHistory(req, res) {
     ]);
   }
   return send(res, 200, {
-    prints: prints.map((p) => ({
-      ...p,
-      video: held.has(p.key) || (index ? index.has(p.key) : false),
-    })),
+    prints: prints.map((p) => {
+      // Videos are addressed by end time: a print with no cloud task reports job_id "0", and
+      // so does every other one, so the job key cannot tell two of them apart.
+      const id = String(p.endedAt);
+      return { ...p, video: held.has(id) || (index ? index.has(id) : false) };
+    }),
     cardChecked: !missing || index !== null,
   });
+}
+
+// ---------------------------------------------------------------- sensor history
+
+// Which chart each recorded series belongs to, and what to call it. Built from the printer's
+// current state, so a spool reads as "AMS 2 Pro · PETG Basic" rather than "tray.0.2.remain";
+// a series whose hardware has since been unplugged keeps its key as the label, which is ugly
+// but honest.
+//
+// Humidity and temperature are deliberately separate charts. They share a time axis and
+// nothing else, and putting two scales on one pair of axes is the surest way to imply a
+// relationship that isn't there.
+function trendMeta(status) {
+  const meta = {};
+  for (const unit of status.ams || []) {
+    meta[`ams.${unit.id}.rh`] = { label: unit.name, group: 'humidity', unit: '%' };
+    meta[`ams.${unit.id}.temp`] = { label: unit.name, group: 'amstemp', unit: '°C' };
+    const many = (unit.trays || []).length > 1;
+    for (const tray of unit.trays || []) {
+      // The slot number only earns its place on a unit that has more than one, but without it
+      // four spools of the same material are four identical legend entries.
+      const where = many ? `${unit.name} · slot ${Number(tray.id) + 1} ` : `${unit.name} · `;
+      meta[`tray.${unit.id}.${tray.id}.remain`] = {
+        label: tray.material ? `${where}${tray.material}` : where.replace(/ · $/, ''),
+        group: 'filament',
+        unit: '%',
+      };
+    }
+  }
+  for (const e of status.tools?.extruders || []) {
+    if (e.present) meta[`noz.${e.position}`] = { label: `${e.side} hotend`, group: 'temps', unit: '°C' };
+  }
+  meta.bed = { label: 'Bed', group: 'temps', unit: '°C' };
+  meta.chamber = { label: 'Chamber', group: 'temps', unit: '°C' };
+  return meta;
+}
+
+async function serveTrends(req, res, query) {
+  const hours = Math.min(720, Math.max(1, Number(query.get('hours')) || 24));
+  const data = await trends.read(hours);
+  return send(res, 200, { ...data, hours, meta: trendMeta(printer.status()) });
 }
 
 // ---------------------------------------------------------------- routing
@@ -398,6 +447,9 @@ const server = http.createServer((req, res) => {
   }
   if (urlPath === '/api/thumbnail') {
     return serveThumbnail(req, res);
+  }
+  if (urlPath === '/api/trends') {
+    return serveTrends(req, res, query);
   }
   if (urlPath === '/api/history') {
     return serveHistory(req, res);

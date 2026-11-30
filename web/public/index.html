@@ -76,6 +76,7 @@
           <button id="live" title="Jump to the live edge">Go live</button>
           <button id="notify" title="Tell me when a print finishes">Notify me</button>
           <button id="history-btn" title="The last ten prints">History</button>
+          <button id="sensors-btn" title="Humidity, temperatures and filament over time">Sensors</button>
           <button id="fullscreen" title="Fullscreen">Fullscreen</button>
         </div>
       </div>
@@ -128,6 +129,15 @@
     </div>
   </section>
 </main>
+
+<dialog id="sensors" aria-label="Sensor history">
+  <div class="dialog-head">
+    <h2>Sensors</h2>
+    <div class="range" id="sensor-range" role="group" aria-label="Time range"></div>
+    <button id="sensors-close" class="ghost">Close</button>
+  </div>
+  <div id="sensors-body"></div>
+</dialog>
 
 <dialog id="history" aria-label="Recent prints">
   <div class="dialog-head">
