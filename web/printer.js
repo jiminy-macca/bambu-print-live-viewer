@@ -421,10 +421,57 @@ export class Printer {
       };
     });
 
-    const bay = list
-      .filter((n) => Number(n.id) >= 16)
-      .map((n) => ({ ...describe(n), family: 'induction' }))
-      .sort((a, b) => a.position - b.position);
+    // The bay has six docks. The printer only reports the OCCUPIED ones — exist is a bitmask
+    // and info[] carries an entry per set bit — so an empty dock is an absence rather than a
+    // record, and the number of docks cannot be read off the data. Six is a fact about the
+    // machine, corroborated twice: the version list carries six `wtm` modules, one per
+    // induction hotend (`wtm/16`..`wtm/20` for the docked ones, bare `wtm` for the mounted
+    // one), and both ends of the range have been seen occupied — 0x3E0003 on 2026-11-28 had
+    // 17-21, 0x1F0003 on 2026-12-04 had 16-20.
+    //
+    // So one dock is normally empty, because its hotend is on the carriage. Which one is
+    // device.nozzle.src_id, with tar_id the dock it goes back to. Both read 21 on 2026-12-04
+    // with the hotend that had been in dock 21 mounted at position 0, and both read 16 on
+    // 2026-11-28 with dock 16's mounted — matched by serial, both ways round. It is the dock
+    // being printed from, so the page marks that dock rather than drawing it as empty.
+    const DOCKS = [16, 17, 18, 19, 20, 21];
+    const docked = new Map(list.filter((n) => Number(n.id) >= 16).map((n) => [Number(n.id), n]));
+    const positions = [...new Set([...DOCKS, ...docked.keys()])].sort((a, b) => a - b);
+
+    // The smart hotend on the carriage: tracked, and not also sitting in a dock. A standard H2
+    // nozzle has no serial and never came out of the bay, so it can never match.
+    const dockedSerials = new Set([...docked.values()].map((n) => n.sn));
+    const fitted = extruders.find((e) => e.present && e.serial && !dockedSerials.has(e.serial)) || null;
+    const emptyDocks = positions.filter((p) => !docked.has(p));
+    const srcId = this.#num(dev.nozzle?.src_id);
+    // src_id settles it when it names an empty dock. When it does not — a firmware that stops
+    // reporting it, say — a single empty dock is still unambiguous. Two empty docks and no
+    // usable src_id is not guessed at: nothing is marked.
+    const inUseAt = !fitted
+      ? null
+      : emptyDocks.includes(srcId) ? srcId
+      : emptyDocks.length === 1 ? emptyDocks[0]
+      : null;
+
+    const bay = positions.map((position, i) => {
+      const entry = docked.get(position);
+      const inUse = position === inUseAt;
+      const base = entry
+        ? describe(entry)
+        : {
+            position,
+            present: false,
+            // An empty dock in use is described by the hotend that came out of it.
+            tracked: inUse ? fitted.tracked : false,
+            type: inUse ? fitted.type : null,
+            diameter: inUse ? fitted.diameter : null,
+            serial: inUse ? fitted.serial : null,
+            printSeconds: inUse ? fitted.printSeconds : null,
+            filament: inUse ? fitted.filament : null,
+          };
+      // slot is the dock as it reads on the machine, 1-6; position is the printer's own id.
+      return { ...base, position, slot: i + 1, family: 'induction', inUse, fittedTo: inUse ? fitted.side : null };
+    });
 
     return { extruders, bay };
   }

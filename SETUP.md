@@ -95,6 +95,11 @@ label something oddly. All of it is in `web/printer.js`.
 - **`EXTRUDERS`** maps extruder position to a side and a hotend shape: position 1 is the left
   extruder with a standard H2 nozzle, position 0 the right with an induction one. A
   single-extruder printer (X1, P1, A1) simply reports one, and the second tile will be absent.
+- **`DOCKS`** is the six tool-bay docks, `16`–`21`. The printer reports only the occupied
+  ones, so the number of docks cannot be read from a message and has to be stated. A printer
+  with a different bay needs this list changed; one with no bay reports no positions at or
+  above 16 and the whole block stays hidden. A dock outside the list still appears if the
+  printer ever reports one.
 - **`AMS_NAMES`** turns the module codes `n3f` and `n3s` into "AMS 2 Pro" and "AMS HT".
   Anything else falls back to "Unit \<n\>", which is correct if unexciting.
 - **The HMS wiki link** points at `/en/h2/`. Other models have their own section — change the

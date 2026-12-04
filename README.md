@@ -62,9 +62,15 @@ keeps the way clear for Bambu Studio.
   one with the finned heatsink, the induction one is slim with a bracket and a long shaft — and
   **a hotend holding filament has a thin line of that filament's colour straight down the
   middle of it**.
-- **Tool bay** is the spares, as plain boxes: bore and what is loaded, no pictures. Five
-  drawings cost more height than the panel can spare, and for a spare the bore is the point.
-- Hovering any hotend gives its type, filament, time printed and serial.
+- **Tool bay** is **all six docks**, numbered 1–6 as they read on the machine, as plain boxes:
+  the bore and a swatch of what is loaded, no pictures. Six drawings cost more height than the
+  panel can spare, and for a spare the bore is the point.
+- **The dock the printer is working out of is lit**, and says *in use*. It is the one that
+  looks empty, because its hotend is on the carriage; blanking it would hide the only dock
+  anyone is asking about. A dock with genuinely nothing in it is dimmed and dashed instead.
+  The colour never carries that on its own — the word does.
+- Hovering any hotend gives its type, filament, time printed and serial. Hovering a dock also
+  gives its number in the printer's own namespace, and names the extruder its hotend is on.
 
 ### Everything on one screen
 
@@ -169,6 +175,8 @@ rather than a guess:
 | AMS spools | `print.ams.ams[]` → per unit `humidity_raw` and `temp`, per tray `tray_sub_brands`/`tray_type`, `tray_color`, `remain`; `ams.tray_now` marks the one feeding |
 | AMS unit names | `info.module[]` again: a unit appears as `<code>/<unit id>`, and the code says what it is — `n3f` → AMS 2 Pro, `n3s` → AMS HT (`AMS_NAMES` in `printer.js`). Keyed on the code, not the unit id, so re-addressing a unit or adding a third still names it correctly; an unknown code falls back to `Unit <id>` |
 | tool bay | `print.device.nozzle.exist` is a **bitmask of occupied positions** (`0x3E0003` = 0, 1, 17–21) and `device.nozzle.info[]` has one entry per set bit. Positions 0 and 1 are the two extruder mounts — they line up with `device.extruder.info[]` — and 16 upwards is the bay. Per hotend: `type`, `diameter`, `sn`, `fila_id`, `color_m` (RGBA; `00000000` means none) and `p_t`. A mount with nothing in it still reports an entry, with `sn` `"N/A"` and everything zero |
+| how many docks the bay has | **Not in the data.** Only occupied docks are reported, so an empty one is an absence rather than a record and the count cannot be read off a message. Six is a fact about the machine, corroborated twice: six `wtm` modules in the version list, one per induction hotend, and both ends of the range seen occupied — `0x3E0003` on 2026-11-28 had docks 17–21, `0x1F0003` on 2026-12-04 had 16–20. `DOCKS` in `printer.js` is the only place that lives, and a dock beyond it still shows up if one ever appears |
+| which dock is in use | `device.nozzle.src_id`, with `tar_id` the dock the hotend goes back to. One dock is normally empty because its hotend is on the carriage, and that is the dock being printed from. Verified both ways round against serials: both fields read 21 on 2026-12-04 with the hotend that had been in dock 21 mounted at position 0, and both read 16 on 2026-11-28 with dock 16's mounted. The page cross-checks it — the mark only goes on a dock that is actually empty, and on nothing at all when no smart hotend is fitted — and falls back to the single empty dock if `src_id` ever stops being reported |
 | a hotend with no serial | **Not an empty mount.** A standard H2 nozzle has no electronics, so the printer sets its `exist` bit and reports its type and bore but cannot identify it: `sn` comes back `"N/A"` with zero wear and zero print time. The six `wtm` modules in the version list are exactly the six induction hotends. So presence is the **exist bit**, never whether there is a serial |
 | hotend print time | `p_t`, **in seconds** — position 0's counter advanced by exactly the wall-clock gap between two probes while it was printing |
 | what filament a hotend holds | `fila_id` uses the same codes as the AMS trays (`GFG00`, `GFA00`…), so the **loaded spools are the lookup table** for what those codes mean — no hardcoded list. An unknown code is shown as itself |

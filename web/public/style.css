@@ -231,26 +231,50 @@ video {
 }
 
 /* The bay: plain boxes, no pictures. They are spares — the bore and what is loaded in them is
-   all that is worth knowing, and five drawings cost more height than the panel can spare. */
+   all that is worth knowing, and six drawings cost more height than the panel can spare. All
+   six docks are listed, so the numbers stay put as hotends come and go. */
 .bay { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.3rem; }
 .bay-item {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: 0.35rem;
   border: 1px solid var(--border);
   border-radius: 7px;
-  padding: 0.25rem 0.45rem;
+  padding: 0.25rem 0.4rem;
   background: #11151d;
   min-width: 0;
 }
+/* The dock number as it reads on the machine, 1-6. */
+.bay-slot {
+  flex: 0 0 auto;
+  width: 1rem;
+  height: 1rem;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  background: #222836;
+  color: var(--muted);
+  font-size: 0.68rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+/* The dock the printer is working out of — its hotend is on the carriage. Lit the same way as
+   a working hotend above it, so the two read as the same fact in two places. The word "in use"
+   carries the meaning; the colour only finds it faster. */
+.bay-item.in-use { border-color: #4a3a1c; background: #1d1708; }
+.bay-item.in-use .bay-slot { background: var(--accent); color: var(--accent-ink); }
+.bay-item.in-use .bay-fila { color: var(--accent); font-weight: 600; }
+/* A dock with nothing in it at all. */
+.bay-item.empty-dock { opacity: 0.45; border-style: dashed; }
 .bay-size { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .bay-fila {
   margin-left: auto;
   display: flex; align-items: center; gap: 0.3rem;
   color: var(--muted); font-size: 0.78rem; min-width: 0;
 }
-.bay-fila .chip { width: 0.8rem; height: 0.8rem; border-radius: 3px; }
+.bay-fila .chip { width: 0.8rem; height: 0.8rem; border-radius: 3px; flex: 0 0 auto; }
 .bay-fila span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bay-mark { flex: 0 0 auto; font-size: 0.74rem; }
 
 .tool {
   display: flex;

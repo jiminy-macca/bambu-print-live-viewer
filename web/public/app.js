@@ -454,20 +454,35 @@ function renderTools(tools) {
     );
   }
 
-  // The bay: boxes, no pictures.
+  // The bay: all six docks as boxes, no pictures. One is normally empty because its hotend is
+  // on the carriage — that one is marked "in use" and described by its hotend, since an empty
+  // box there would hide the dock the printer is actually working out of.
   bay.replaceChildren();
   for (const t of tools.bay) {
-    const box = el('div', 'bay-item');
-    box.append(el('span', 'bay-size', `${t.diameter} mm`));
+    // In use means the dock is empty, so there is still something to say about it.
+    const known = t.present || t.inUse;
+    const box = el('div', `bay-item${t.inUse ? ' in-use' : ''}${known ? '' : ' empty-dock'}`);
+    box.append(el('span', 'bay-slot', String(t.slot)));
+    box.append(el('span', 'bay-size', known ? `${t.diameter} mm` : 'Empty'));
     const fila = el('span', 'bay-fila');
-    const chip = el('span', `chip${t.filament?.colour ? '' : ' empty'}`);
-    if (t.filament?.colour) chip.style.background = t.filament.colour;
-    fila.append(chip, el('span', null, t.filament?.material || 'empty'));
+    // Six boxes two-up leave room for the bore and one more thing, so the filament's name
+    // lives in the tooltip and a swatch stands in for it. The dock in use spends that space on
+    // the words instead — the highlight must never carry the meaning by itself — and loses
+    // nothing by it: its hotend is drawn in full, colour and all, in the toolhead above.
+    if (t.inUse) {
+      fila.append(el('span', 'bay-mark', 'In use'));
+    } else if (known) {
+      const chip = el('span', `chip${t.filament?.colour ? '' : ' empty'}`);
+      if (t.filament?.colour) chip.style.background = t.filament.colour;
+      fila.append(chip);
+    }
     box.append(fila);
     box.title = [
-      `${t.type || 'nozzle'} · ${t.diameter} mm`,
-      t.filament ? `${t.filament.material} ${t.filament.colour || ''}`.trim() : 'no filament',
-      printTime(t.printSeconds),
+      `Slot ${t.slot} · dock ${t.position}`,
+      t.inUse ? `Fitted to the ${t.fittedTo?.toLowerCase() || 'carriage'} extruder` : null,
+      known ? `${t.type || 'nozzle'} · ${t.diameter} mm` : 'Nothing in this dock',
+      known ? (t.filament ? `${t.filament.material} ${t.filament.colour || ''}`.trim() : 'no filament') : null,
+      known ? printTime(t.printSeconds) : null,
       t.serial ? `serial ${t.serial}` : null,
     ].filter(Boolean).join('\n');
     bay.append(box);
@@ -563,7 +578,7 @@ function renderSide(s) {
   if (!hardwareBlock.hidden) fillPairs(hardwarePairs, s.hardware);
 
   toolheadBlock.hidden = !s.tools?.extruders?.length;
-  bayBlock.hidden = !s.tools?.bay?.length;
+  bayBlock.hidden = !s.tools?.bay?.some((t) => t.present || t.inUse);
   if (s.tools) renderTools(s.tools);
 
   amsBlock.hidden = !s.ams?.length;

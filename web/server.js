@@ -17,7 +17,7 @@ import { Thumbnails } from './thumbnail.js';
 import { Timelapses } from './timelapse.js';
 import { Trends } from './trends.js';
 
-export const VERSION = '0.16';
+export const VERSION = '0.17';
 
 const PORT = Number(process.env.PORT || 3400);
 // Where mediamtx serves HLS, and the path name inside it.
