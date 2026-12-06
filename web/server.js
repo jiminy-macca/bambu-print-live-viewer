@@ -16,8 +16,9 @@ import { JobLog, historyPath } from './jobs.js';
 import { Thumbnails } from './thumbnail.js';
 import { Timelapses } from './timelapse.js';
 import { Trends } from './trends.js';
+import { Odometer } from './odometer.js';
 
-export const VERSION = '0.17';
+export const VERSION = '0.18';
 
 const PORT = Number(process.env.PORT || 3400);
 // Where mediamtx serves HLS, and the path name inside it.
@@ -67,6 +68,10 @@ const timelapses = new Timelapses({
 // be written down as it happens, whether anyone is watching or not.
 const trends = new Trends({ dataDir: process.env.DATA_DIR });
 
+// Total print time. The per-hotend counters are the only cumulative figures the printer keeps,
+// and they leave with the hotend, so they are banked here by serial — see odometer.js.
+const odometer = new Odometer({ dataDir: process.env.DATA_DIR });
+
 setInterval(() => {
   const status = printer.status();
   jobs.observe(status);
@@ -81,6 +86,7 @@ setInterval(() => {
   // nothing to do, and it backs off by itself when there is.
   timelapses.collect(jobs.recent(10)).catch(() => { /* the card can wait */ });
   trends.observe(status).catch(() => { /* a sensor log is not worth a crash */ });
+  odometer.observe(status).catch(() => { /* nor is the odometer */ });
 }, 2000).unref?.();
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
@@ -438,10 +444,12 @@ const server = http.createServer((req, res) => {
   }
   if (urlPath === '/api/status') {
     noteViewer(query.get('v'));
+    const status = printer.status();
     return send(res, 200, {
-      ...printer.status(),
+      ...status,
       requireJob: REQUIRE_JOB,
       started: jobs.current(),
+      odometer: odometer.read(status),
       viewers: countViewers(),
     });
   }

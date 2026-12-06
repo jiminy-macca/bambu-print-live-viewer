@@ -217,6 +217,12 @@ video {
 .pairs dt { color: var(--muted); }
 .pairs dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 
+/* The odometer reading: hours and minutes, figures that line up as they tick over, units kept
+   quiet so the number is what you read. */
+.odo-n { font-weight: 700; }
+.odo-u { color: var(--muted); font-size: 0.78rem; margin: 0 0.3rem 0 0.09rem; }
+.odo-u:last-child { margin-right: 0; }
+
 /* The toolhead: the two mounted hotends, drawn, left and right as you face the machine. */
 
 .carriage {

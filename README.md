@@ -62,6 +62,9 @@ keeps the way clear for Bambu Studio.
   one with the finned heatsink, the induction one is slim with a bracket and a long shaft — and
   **a hotend holding filament has a thin line of that filament's colour straight down the
   middle of it**.
+- **Total printed** sits with the firmware and Wi-Fi as an hours-and-minutes reading. The
+  printer keeps no such total — see *Total print time* for where it comes from — and hovering
+  it gives the per-hotend breakdown it was added up from.
 - **Tool bay** is **all six docks**, numbered 1–6 as they read on the machine, as plain boxes:
   the bore and a swatch of what is loaded, no pictures. Six drawings cost more height than the
   panel can spare, and for a spare the bore is the point.
@@ -178,7 +181,8 @@ rather than a guess:
 | how many docks the bay has | **Not in the data.** Only occupied docks are reported, so an empty one is an absence rather than a record and the count cannot be read off a message. Six is a fact about the machine, corroborated twice: six `wtm` modules in the version list, one per induction hotend, and both ends of the range seen occupied — `0x3E0003` on 2026-11-28 had docks 17–21, `0x1F0003` on 2026-12-04 had 16–20. `DOCKS` in `printer.js` is the only place that lives, and a dock beyond it still shows up if one ever appears |
 | which dock is in use | `device.nozzle.src_id`, with `tar_id` the dock the hotend goes back to. One dock is normally empty because its hotend is on the carriage, and that is the dock being printed from. Verified both ways round against serials: both fields read 21 on 2026-12-04 with the hotend that had been in dock 21 mounted at position 0, and both read 16 on 2026-11-28 with dock 16's mounted. The page cross-checks it — the mark only goes on a dock that is actually empty, and on nothing at all when no smart hotend is fitted — and falls back to the single empty dock if `src_id` ever stops being reported |
 | a hotend with no serial | **Not an empty mount.** A standard H2 nozzle has no electronics, so the printer sets its `exist` bit and reports its type and bore but cannot identify it: `sn` comes back `"N/A"` with zero wear and zero print time. The six `wtm` modules in the version list are exactly the six induction hotends. So presence is the **exist bit**, never whether there is a serial |
-| hotend print time | `p_t`, **in seconds** — position 0's counter advanced by exactly the wall-clock gap between two probes while it was printing |
+| hotend print time | `p_t`, **in seconds** — position 0's counter advanced by exactly the wall-clock gap between two probes while it was printing. The **only** cumulative counter the printer reports, and the one the odometer is built from — see *Total print time* |
+| total print time, filament used, distance travelled | **Not reported, and not askable.** A full `pushall` is 582 fields and none of them is a machine total; the near-misses are traps, since `wear` reads a constant 128 on every hotend and a tray's `total_len` is a nominal 330 m spool rather than what has been used. Every `print.*` command — `get_statistics`, `get_maintenance`, `get_accessories` — is refused with `err_code 84033543`, *"mqtt message verify failed"*: a signature check that LAN MQTT cannot satisfy. Print time is reconstructed from `p_t`; distance travelled is nowhere |
 | what filament a hotend holds | `fila_id` uses the same codes as the AMS trays (`GFG00`, `GFA00`…), so the **loaded spools are the lookup table** for what those codes mean — no hardcoded list. An unknown code is shown as itself |
 | speed preset | `print.spd_lvl` 1–4 → Silent / Standard / Sport / Ludicrous, with `spd_mag` as the percentage (shown only when it isn't 100) |
 | firmware update waiting | `print.upgrade_state.{ota,ahb,ams,ext}_new_version_number` — all empty means up to date, which is the case here, so **the "update" badge has never been seen populated** |
@@ -679,6 +683,41 @@ means checking again rather than picking a nice-looking hue. Colour follows the 
 position among its group's keys, not how many happen to have data, so changing the time range
 never repaints a line. Every chart has a legend; those with four or fewer lines are labelled
 directly as well, and *Show numbers* gives the same data as a table.
+
+### Total print time
+
+The side panel's **Total printed** reading is an odometer the printer does not keep.
+
+The only cumulative counter anywhere in the data is `device.nozzle.info[].p_t`: seconds of
+printing, counted **per hotend**. There is no machine total, and there is no asking for one
+either — every command in the `print` namespace comes back `err_code 84033543`, *"mqtt message
+verify failed"*, over a LAN connection. That is a signature check, not an unknown command, so
+`get_statistics`, `get_maintenance` and `get_accessories` are all equally out of reach whether
+or not anything exists behind them. Only `info.*` and `system.get_access_code` answer unsigned.
+
+Summing the hotends fitted right now is nearly the answer, and wrong in the way that matters:
+the counter belongs to the hotend, so **taking one out of the bay would make the total go
+down**, which is not a thing an odometer does. So `odometer.js` banks each hotend's figure
+against its serial in `<DATA_DIR>/odometer.json`, and the total is the sum over every hotend
+this printer has ever reported — the five in the bay, the one on the carriage, and any since
+put in a drawer.
+
+- **Each serial's figure only ever rises.** A counter that resets keeps its high-water mark
+  rather than dragging the total backwards; a genuinely new hotend has a new serial and starts
+  from nothing.
+- **The dock in use is deduped.** It reports the details of the hotend that came out of it,
+  which is the one on the carriage, so counting both would double that hotend's hours.
+- **Only induction hotends count.** A standard H2 nozzle has no electronics and always reports
+  zero. It costs nothing: one induction hotend is always mounted, and `p_t` accrues against
+  wall-clock while a job runs — position 0's counter advanced by exactly the gap between two
+  probes during a print — so every job is counted exactly once by whichever one was fitted.
+- The file is written at most once a minute. It only matters for hotends that have left the
+  machine; for the rest the printer is still the source of truth, so a lost minute costs
+  nothing.
+
+What it cannot know is what the machine did before any of its current hotends existed — but
+neither can anything else, which is the whole reason it is built on `p_t` rather than on the
+jobs this service has watched go by.
 
 ### Two notes on FTPS
 

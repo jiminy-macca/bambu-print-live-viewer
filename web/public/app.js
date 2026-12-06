@@ -284,6 +284,7 @@ const side = document.getElementById('side');
 const printerModel = document.getElementById('printer-model');
 const pFirmware = document.getElementById('p-firmware');
 const pWifi = document.getElementById('p-wifi');
+const pPrinted = document.getElementById('p-printed');
 const hardwareBlock = document.getElementById('hardware-block');
 const hardwarePairs = document.getElementById('hardware-pairs');
 const toolheadBlock = document.getElementById('toolhead-block');
@@ -412,11 +413,48 @@ function nozzleIcon(family, filamentColour, vacant) {
   return svg;
 }
 
+// Rounded down, always: an odometer should never claim an hour the machine has not done.
+function hoursMinutes(seconds) {
+  const s = Math.max(0, Math.floor(seconds || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return { h, m, text: h ? `${h}h ${m}m` : `${m}m` };
+}
+
 function printTime(seconds) {
   if (!seconds) return 'unused';
-  const h = Math.floor(seconds / 3600);
-  const m = Math.round((seconds % 3600) / 60);
-  return h ? `${h}h ${m}m printed` : `${m}m printed`;
+  return `${hoursMinutes(seconds).text} printed`;
+}
+
+// Total print time, as a reading rather than a sentence: the figures large and lined up, the
+// units out of the way. The printer keeps no machine total — only a counter inside each
+// hotend — so the tooltip says where the number came from and shows the parts it is made of.
+function renderOdometer(odo) {
+  if (!odo?.seconds) {
+    pPrinted.replaceChildren(document.createTextNode('—'));
+    pPrinted.title = 'Nothing counted yet';
+    return;
+  }
+  const { h, m } = hoursMinutes(odo.seconds);
+  pPrinted.replaceChildren(
+    el('span', 'odo-n', String(h)),
+    el('span', 'odo-u', 'h'),
+    el('span', 'odo-n', String(m).padStart(2, '0')),
+    el('span', 'odo-u', 'm'),
+  );
+  const parts = (odo.hotends || []).map((x) => {
+    const bits = [x.seconds ? hoursMinutes(x.seconds).text : 'unused'];
+    if (x.diameter) bits.push(`${x.diameter} mm`);
+    bits.push(x.where || 'no longer on the machine');
+    return `  ${bits.join(' · ')}`;
+  });
+  pPrinted.title = [
+    'Every hour this printer has spent printing.',
+    '',
+    'The printer keeps no total of its own — only a counter inside each hotend — so these are',
+    'added up and banked, hotends that have since left the machine included:',
+    ...parts,
+  ].join('\n');
 }
 
 // One mounted hotend: its picture, which side it is, and what is in it.
@@ -569,6 +607,9 @@ function renderSide(s) {
     pFirmware.append(tag);
   }
   pWifi.textContent = id.wifi || '—';
+  // Climbs by a minute at a time while a print runs, so it is written out each poll and kept
+  // out of the comparison below, exactly like the Wi-Fi reading.
+  renderOdometer(s.odometer);
 
   const fingerprint = JSON.stringify([id.model, s.hardware, s.tools, s.ams, s.hms, s.lights]);
   if (fingerprint === lastSide) return;
