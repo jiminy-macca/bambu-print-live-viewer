@@ -295,6 +295,7 @@ const amsBlock = document.getElementById('ams-block');
 const amsUnits = document.getElementById('ams-units');
 const hmsList = document.getElementById('hms-list');
 const hmsHeading = document.getElementById('hms-heading');
+const noticeList = document.getElementById('notice-list');
 const lightsBlock = document.getElementById('lights-block');
 const lightsList = document.getElementById('lights-list');
 const captionModel = document.getElementById('caption-model');
@@ -527,6 +528,35 @@ function renderTools(tools) {
   }
 }
 
+// A drying cycle in progress: the countdown, and what it was set to do. The clock counts down
+// in minutes, so the strip reads "9h 32m left" and ticks over about once a minute.
+function dryingStrip(drying, anyRemembered) {
+  const strip = el('div', 'ams-dry');
+  const left = duration(drying.remaining);
+  strip.append(el('span', 'ams-dry-mark', 'Drying'));
+  const bits = [left && `${left} left`];
+  if (drying.target != null) bits.push(`${Math.round(drying.target)}°`);
+  if (drying.filament) bits.push(drying.filament);
+  strip.append(el('span', 'ams-dry-note', bits.filter(Boolean).join(' · ')));
+
+  const tip = ['This unit is running a drying cycle.'];
+  if (drying.total) {
+    const done = duration(drying.total - drying.remaining);
+    tip.push(`${duration(drying.total)} cycle · ${done || 'just started'} done · ${left} left`);
+  } else if (left) {
+    tip.push(`${left} left`);
+  }
+  if (drying.target != null) tip.push(`Holding ${drying.target}°C`);
+  if (drying.filament) tip.push(`Set for ${drying.filament}`);
+  // Worth saying only where it explains something the reader can see below.
+  if (anyRemembered) {
+    tip.push('', 'The spools turn while a cycle runs, so the filament comes out of the feed path'
+      + ' and the slots cannot be read. The spools below are what was last read from them.');
+  }
+  strip.title = tip.join('\n');
+  return strip;
+}
+
 function renderAms(units) {
   amsUnits.replaceChildren();
   for (const unit of units) {
@@ -539,26 +569,77 @@ function renderAms(units) {
     head.append(el('span', null, bits.join(' · ')));
     box.append(head);
 
+    if (unit.drying) {
+      box.append(dryingStrip(unit.drying, (unit.trays || []).some((t) => t.remembered)));
+    }
+
     for (const spool of unit.trays) {
-      const row = el('div', `spool${spool.active ? ' active' : ''}`);
-      const chip = el('span', `chip${spool.colour ? '' : ' empty'}`);
-      if (spool.colour) chip.style.background = spool.colour;
+      // A slot the printer cannot read reports nothing at all, so the server hands over what
+      // was last read from it instead. Shown, but never as though it were a live reading: a
+      // remembered spool may have been taken out, swapped, or run down since.
+      const seen = spool.remembered || null;
+      const stale = !spool.material && !!seen;
+      const colour = spool.colour || (stale ? seen.colour : null);
+      const material = spool.material || (stale ? seen.material : null);
+      const remain = spool.remain ?? (stale ? seen.remain : null);
+
+      const row = el('div', `spool${spool.active ? ' active' : ''}${stale ? ' stale' : ''}`);
+      const chip = el('span', `chip${colour ? '' : ' empty'}${stale ? ' stale' : ''}`);
+      if (colour) chip.style.background = colour;
       row.append(chip);
-      row.append(el('span', 'spool-name', spool.material || 'Empty'));
-      row.append(el('span', 'spool-remain', spool.remain == null ? '' : `${spool.remain}%`));
+      row.append(el('span', 'spool-name', material || 'Empty'));
+      row.append(el('span', 'spool-remain', remain == null ? '' : `${remain}%`));
+      if (stale) {
+        row.title = [
+          `${material} — last read ${clockTime(seen.seenAt) || 'at an unknown time'}.`,
+          '',
+          'The printer cannot read this slot at the moment, which is what happens while the'
+          + ' filament is out of the feed path. This is remembered, not current: the spool may'
+          + ' have been changed or used since.',
+        ].join('\n');
+      }
       box.append(row);
     }
     amsUnits.append(box);
   }
 }
 
-function renderHms(list) {
+// Things worth saying that the printer never says itself, because they only exist in the
+// history. One kind so far: a desiccant box whose humidity has been climbing all day.
+function renderNotices(list) {
+  noticeList.replaceChildren();
+  for (const n of list) {
+    if (n.kind !== 'humidity') continue;
+    const div = el('div', 'notice');
+    div.dataset.level = n.level;
+    div.append(el('strong', null, `${n.name} humidity is climbing`));
+    const rise = `${n.from}% → ${n.to}% over ${n.hours}h`;
+    div.append(el('span', null, n.level === 'warn' ? `${rise}, and now high` : rise));
+    div.append(el('span', 'notice-do', 'Check the seal and the desiccant'));
+    div.title = [
+      `Humidity inside ${n.name} has risen steadily: ${rise}, about ${n.perHour}% an hour.`,
+      '',
+      'A sealed box with live desiccant holds a low humidity and stays there. A steady climb'
+      + ' means moisture is getting in faster than the desiccant can take it up — either the'
+      + ' seal is not sealing, or the desiccant has had all it can hold.',
+      '',
+      'Measured as the median hour-on-hour trend across the last 24 hours, so one odd hour'
+      + ' cannot cause this. A drying cycle switches the check off, since the humidity always'
+      + ' climbs back afterwards and that climb means nothing.',
+    ].join('\n');
+    noticeList.append(div);
+  }
+}
+
+function renderHms(list, notices) {
   hmsList.replaceChildren();
   // Nothing wrong is the normal case and says all it needs to in one quiet line; the heading
-  // appears only when there is something to head.
-  hmsHeading.hidden = !list.length;
+  // appears only when there is something to head — an advisory counts.
+  hmsHeading.hidden = !list.length && !notices.length;
   if (!list.length) {
-    hmsList.append(el('span', 'hms-ok', 'No warnings'));
+    // "No warnings" under a warning reads as a contradiction. It means no fault reported by
+    // the printer, which is worth saying when that is the whole story and not when it isn't.
+    if (!notices.length) hmsList.append(el('span', 'hms-ok', 'No warnings'));
     return;
   }
   for (const h of list) {
@@ -611,7 +692,7 @@ function renderSide(s) {
   // out of the comparison below, exactly like the Wi-Fi reading.
   renderOdometer(s.odometer);
 
-  const fingerprint = JSON.stringify([id.model, s.hardware, s.tools, s.ams, s.hms, s.lights]);
+  const fingerprint = JSON.stringify([id.model, s.hardware, s.tools, s.ams, s.hms, s.lights, s.notices]);
   if (fingerprint === lastSide) return;
   lastSide = fingerprint;
 
@@ -625,7 +706,8 @@ function renderSide(s) {
   amsBlock.hidden = !s.ams?.length;
   if (!amsBlock.hidden) renderAms(s.ams);
 
-  renderHms(s.hms || []);
+  renderNotices(s.notices || []);
+  renderHms(s.hms || [], s.notices || []);
 
   lightsBlock.hidden = !s.lights?.length;
   if (!lightsBlock.hidden) renderLights(s.lights);

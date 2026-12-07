@@ -17,8 +17,10 @@ import { Thumbnails } from './thumbnail.js';
 import { Timelapses } from './timelapse.js';
 import { Trends } from './trends.js';
 import { Odometer } from './odometer.js';
+import { Spools } from './spools.js';
+import { HumidityWatch } from './humidity.js';
 
-export const VERSION = '0.18';
+export const VERSION = '0.19';
 
 const PORT = Number(process.env.PORT || 3400);
 // Where mediamtx serves HLS, and the path name inside it.
@@ -72,6 +74,20 @@ const trends = new Trends({ dataDir: process.env.DATA_DIR });
 // and they leave with the hotend, so they are banked here by serial — see odometer.js.
 const odometer = new Odometer({ dataDir: process.env.DATA_DIR });
 
+// What was last in each AMS slot. A drying cycle means pulling the filament out, and a slot
+// with nothing in the feed path reads as empty, so without this the page forgets what is in
+// the machine exactly when someone is most likely to be wondering — see spools.js.
+const spools = new Spools({ dataDir: process.env.DATA_DIR });
+
+// Whether any desiccant box is slowly losing its seal. Reads the sensor log rather than the
+// printer: the answer is a day-long trend, and the printer only ever reports now.
+const humidity = new HumidityWatch({ trends });
+
+// The AMS as the page should see it: what the printer reports, plus what each unreadable slot
+// last held. Every route that shows filament goes through here, so the remembered spool and
+// the chart legend that names it cannot disagree.
+const amsForPage = (status) => spools.recall(status.ams);
+
 setInterval(() => {
   const status = printer.status();
   jobs.observe(status);
@@ -87,6 +103,10 @@ setInterval(() => {
   timelapses.collect(jobs.recent(10)).catch(() => { /* the card can wait */ });
   trends.observe(status).catch(() => { /* a sensor log is not worth a crash */ });
   odometer.observe(status).catch(() => { /* nor is the odometer */ });
+  // Deliberately fed the printer's own reading, never the remembered one: a slot answered from
+  // memory must not be written back as though it had been read again.
+  spools.observe(status).catch(() => { /* nor the spool memory */ });
+  humidity.refresh(status).catch(() => { /* nor the humidity watch */ });
 }, 2000).unref?.();
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
@@ -395,8 +415,11 @@ function trendMeta(status) {
       // The slot number only earns its place on a unit that has more than one, but without it
       // four spools of the same material are four identical legend entries.
       const where = many ? `${unit.name} · slot ${Number(tray.id) + 1} ` : `${unit.name} · `;
+      // A slot being dried has no readable tag, so the spool it last held names its own line
+      // rather than the line going anonymous for the length of the cycle.
+      const material = tray.material || tray.remembered?.material;
       meta[`tray.${unit.id}.${tray.id}.remain`] = {
-        label: tray.material ? `${where}${tray.material}` : where.replace(/ · $/, ''),
+        label: material ? `${where}${material}` : where.replace(/ · $/, ''),
         group: 'filament',
         unit: '%',
       };
@@ -413,7 +436,12 @@ function trendMeta(status) {
 async function serveTrends(req, res, query) {
   const hours = Math.min(720, Math.max(1, Number(query.get('hours')) || 24));
   const data = await trends.read(hours);
-  return send(res, 200, { ...data, hours, meta: trendMeta(printer.status()) });
+  const status = printer.status();
+  return send(res, 200, {
+    ...data,
+    hours,
+    meta: trendMeta({ ...status, ams: amsForPage(status) }),
+  });
 }
 
 // ---------------------------------------------------------------- routing
@@ -447,9 +475,13 @@ const server = http.createServer((req, res) => {
     const status = printer.status();
     return send(res, 200, {
       ...status,
+      ams: amsForPage(status),
       requireJob: REQUIRE_JOB,
       started: jobs.current(),
       odometer: odometer.read(status),
+      // Things worth saying that the printer does not say itself, because they are only
+      // visible in the history: a desiccant box on the way out, so far.
+      notices: humidity.read(),
       viewers: countViewers(),
     });
   }

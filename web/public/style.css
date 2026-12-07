@@ -332,6 +332,50 @@ video {
 .spool-name { overflow-wrap: anywhere; }
 .spool-remain { color: var(--muted); font-variant-numeric: tabular-nums; }
 
+/* A slot the printer cannot read, showing what it last held. Everything about the row says
+   "this is not a reading": the chip's solid ring goes dashed, and the name goes quiet with the
+   dotted underline that means there is more to know on hover. The colour itself stays true,
+   because a remembered red spool is still red. */
+.spool.stale .chip { border-style: dashed; border-color: rgb(255 255 255 / 0.4); }
+.spool.stale .spool-name {
+  color: var(--muted); font-style: italic; cursor: help;
+  text-decoration: underline dotted rgb(255 255 255 / 0.3); text-underline-offset: 2px;
+}
+.spool.stale .spool-remain { color: #6c7488; font-style: italic; }
+
+/* A drying cycle: its own strip under the unit's readings, since the countdown is the news and
+   it has nowhere to go on the one line the readings already fill. */
+.ams-dry {
+  display: flex; align-items: center; gap: 0.4rem;
+  margin: 0 0 0.3rem;
+  padding: 0.14rem 0.35rem;
+  border: 1px solid #4a3a1c; border-radius: 7px;
+  background: #1d1708;
+  font-size: 0.74rem;
+  cursor: help;
+}
+.ams-dry-mark { color: var(--accent); font-weight: 700; flex: none; }
+.ams-dry-note {
+  color: var(--text); font-variant-numeric: tabular-nums;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+
+/* Advisories from the history: not a printer fault, so not dressed as one. Blue for a trend
+   worth watching, the warning amber once it is no longer merely a trend. */
+.notice {
+  display: grid; gap: 0.1rem;
+  margin-bottom: 0.4rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid #27456b; border-left-width: 3px; border-radius: 7px;
+  background: #121b27;
+  font-size: 0.76rem;
+  cursor: help;
+}
+.notice strong { font-size: 0.8rem; color: #7fb3f0; }
+.notice[data-level='warn'] { border-color: #5b4410; background: #221a06; }
+.notice[data-level='warn'] strong { color: var(--accent); }
+.notice-do { color: var(--muted); }
+
 /* HMS warnings. Nothing wrong is the normal case, so it reads quietly. */
 .hms-ok { color: var(--muted); }
 .hms-item {

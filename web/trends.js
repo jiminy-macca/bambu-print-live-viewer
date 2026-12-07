@@ -51,6 +51,10 @@ export class Trends {
     for (const unit of status.ams || []) {
       put(`ams.${unit.id}.rh`, unit.humidity);
       put(`ams.${unit.id}.temp`, unit.temp);
+      // Not a sensor, and deliberately not charted — trendMeta gives it no label, and the page
+      // draws only the series it has a label for. It is here because humidity.js has to know
+      // which hours of history a drying cycle ruined, and this log is the only record of it.
+      put(`ams.${unit.id}.dry`, unit.drying ? 1 : 0);
       for (const tray of unit.trays || []) {
         if (!tray.empty) put(`tray.${unit.id}.${tray.id}.remain`, tray.remain);
       }

@@ -302,6 +302,36 @@ export class Printer {
     return slots;
   }
 
+  // Whether this unit is running a drying cycle, and how far through it is.
+  //
+  // dry_time counts DOWN, in minutes remaining: watched over four minutes on an AMS HT
+  // mid-cycle it went 576 → 572, one tick a minute. dry_setting carries the cycle as it was
+  // set — the preset's name, the target temperature, and the length in HOURS, not minutes.
+  //
+  // An idle unit reports dry_time 0 and every dry_setting field as -1, which is what makes
+  // dry_time the test rather than the settings: a unit that is drying always has minutes left
+  // on the clock, and one that is not has none. Temperature is no use as a test, since a unit
+  // sitting in a warm room and one holding 45°C are only a few degrees apart at the bottom end.
+  //
+  // There is one more field here, dry_sf_reason, an array that only appears on a unit that is
+  // drying. It read [6] throughout and that is the only value seen, so what it means — a start
+  // reason, a stage, a fault — is a guess, and it is left out rather than guessed at.
+  #drying(u) {
+    const remaining = this.#num(u.dry_time);
+    if (!remaining || remaining <= 0) return null;
+    const set = u.dry_setting || {};
+    const hours = this.#num(set.dry_duration);
+    const target = this.#num(set.dry_temperature);
+    const filament = typeof set.dry_filament === 'string' ? set.dry_filament.trim() : '';
+    return {
+      remaining,
+      // The cycle as set, in minutes, so the page can place the countdown against its length.
+      total: hours > 0 ? hours * 60 : null,
+      target: target > 0 ? target : null,
+      filament: filament || null,
+    };
+  }
+
   // Every spool the printer can see, grouped by AMS unit.
   #ams() {
     const a = this.#raw.ams;
@@ -319,6 +349,7 @@ export class Printer {
         // humidity is a 1-5 level; humidity_raw is the actual percentage.
         humidity: this.#num(Number(u.humidity_raw)),
         temp: u.temp != null && u.temp !== '' ? Number(u.temp) : null,
+        drying: this.#drying(u),
         trays: trays.map((t) => {
           const trayId = Number(t.id);
           // Where the extruders say they are feeding from, and only if the printer does not

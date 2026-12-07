@@ -74,6 +74,17 @@ keeps the way clear for Bambu Studio.
   The colour never carries that on its own — the word does.
 - Hovering any hotend gives its type, filament, time printed and serial. Hovering a dock also
   gives its number in the printer's own namespace, and names the extruder its hotend is on.
+- **A unit running a drying cycle says so**, under its readings: how long is left, counting
+  down, with the temperature it is holding and the preset it was set to. Both AMS units report
+  this; only one can run a cycle at a time.
+- **A slot the printer cannot read still says what is in it.** Drying turns the spools, so the
+  filament has to come out of the feed path first, and a slot with nothing in it reads as empty
+  — exactly when someone is most likely to be wondering what is in there. The last reading is
+  shown instead, and marked as remembered rather than read: **dashed swatch, name in italics
+  with a dotted underline**. Hovering it gives when the printer last actually saw it. A real
+  reading always wins, so a swapped spool replaces the memory as soon as its tag is read.
+- **An AMS whose humidity has been climbing all day gets an advisory** in the warnings block,
+  above the printer's own codes, with the rise and what to check. See *Rising humidity*.
 
 ### Everything on one screen
 
@@ -176,6 +187,9 @@ rather than a guess:
 | Wi-Fi | `print.wifi_signal` |
 | hardware fitted | `print.nozzle_type` / `nozzle_diameter`, `device.extruder.info[]`, `device.plate.cur_id`, `ams.ams[]`, `ipcam.resolution`, and `device.fire_ext` / `device.fourth_axis` (listed only when `connect_flag` is set) |
 | AMS spools | `print.ams.ams[]` → per unit `humidity_raw` and `temp`, per tray `tray_sub_brands`/`tray_type`, `tray_color`, `remain`; `ams.tray_now` marks the one feeding |
+| AMS drying | per unit `dry_time` and `dry_setting`. **`dry_time` counts down in minutes remaining** — watched over four minutes on an AMS HT mid-cycle it went 576 → 572, one tick a minute. `dry_setting` is the cycle as set: `dry_filament` (the preset's name), `dry_temperature` (°C) and `dry_duration` **in hours, not minutes**. An idle unit reports `dry_time` 0 and every `dry_setting` field as `-1`, which is what makes `dry_time` the test — temperature is no use, since a unit in a warm room and one holding 45°C are only a few degrees apart at the bottom end |
+| why a drying unit's slots read empty | **Not a fault.** The spools turn during a cycle, so the filament comes out of the feed path and the tag cannot be read: `tray[]` comes back with an `id` and a `state` and nothing else. The page answers those slots from `spools.json` instead — see *What's on the page* |
+| `dry_sf_reason` | an array that appears only on a unit that is drying. It read `[6]` throughout and that is the only value ever seen, so whether it is a start reason, a stage or a fault is a guess. **Left out rather than guessed at** |
 | AMS unit names | `info.module[]` again: a unit appears as `<code>/<unit id>`, and the code says what it is — `n3f` → AMS 2 Pro, `n3s` → AMS HT (`AMS_NAMES` in `printer.js`). Keyed on the code, not the unit id, so re-addressing a unit or adding a third still names it correctly; an unknown code falls back to `Unit <id>` |
 | tool bay | `print.device.nozzle.exist` is a **bitmask of occupied positions** (`0x3E0003` = 0, 1, 17–21) and `device.nozzle.info[]` has one entry per set bit. Positions 0 and 1 are the two extruder mounts — they line up with `device.extruder.info[]` — and 16 upwards is the bay. Per hotend: `type`, `diameter`, `sn`, `fila_id`, `color_m` (RGBA; `00000000` means none) and `p_t`. A mount with nothing in it still reports an entry, with `sn` `"N/A"` and everything zero |
 | how many docks the bay has | **Not in the data.** Only occupied docks are reported, so an empty one is an absence rather than a record and the count cannot be read off a message. Six is a fact about the machine, corroborated twice: six `wtm` modules in the version list, one per induction hotend, and both ends of the range seen occupied — `0x3E0003` on 2026-11-28 had docks 17–21, `0x1F0003` on 2026-12-04 had 16–20. `DOCKS` in `printer.js` is the only place that lives, and a dock beyond it still shows up if one ever appears |
@@ -352,6 +366,10 @@ clears when the print is resumed; the HMS warning persists until acknowledged.
 | `web/server.js` | the page server, the HLS proxy and the job gate (`VERSION` lives here) |
 | `web/printer.js` | the MQTT link, reconnection, and the status the page is given |
 | `web/jobs.js` | start times and the print history, in `/srv/printdata/history.json` |
+| `web/trends.js` | the sensor log: one JSON-lines file a day under `/srv/printdata/trends/` |
+| `web/odometer.js` | total print time, banked per hotend serial in `/srv/printdata/odometer.json` |
+| `web/spools.js` | what was last in each AMS slot, in `/srv/printdata/spools.json` — so a slot the printer cannot read still says what is in it |
+| `web/humidity.js` | the rising-humidity test, read off the sensor log |
 | `web/mqtt.js` | the minimal MQTT 3.1.1 client |
 | `web/public/` | `index.html`, `style.css`, `app.js`, `icon.svg` |
 | `web/public/vendor/hls.js` | hls.js 1.5.20 (light build), vendored — the CSP forbids a CDN |
@@ -683,6 +701,60 @@ means checking again rather than picking a nice-looking hue. Colour follows the 
 position among its group's keys, not how many happen to have data, so changing the time range
 never repaints a line. Every chart has a legend; those with four or fewer lines are labelled
 directly as well, and *Show numbers* gives the same data as a table.
+
+### Rising humidity
+
+A sealed AMS with live desiccant sits at a low humidity and stays there. Two things break
+that — a seal that is not sealing, and desiccant that has taken up all it can — and neither
+announces itself. The humidity does not jump, it creeps, a fraction of a percent an hour, until
+weeks later the box is no drier than the room. That is invisible to anyone reading the number
+once a day and obvious in a day of history, which the sensor log already has. So `humidity.js`
+looks for **a rise rather than a level**: a level cannot tell a box that has always been damp
+from one that is going wrong, and cannot warn before the damage is done.
+
+Four things make the test survive real data:
+
+- **One reading an hour.** The log writes a line when something moves, so a busy hour during a
+  print leaves far more lines than a quiet hour overnight, and fitting a line straight to those
+  lets one busy afternoon outvote the day. Each hour is reduced to its median first.
+- **A median slope** (Theil-Sen, the median of the slopes between every pair of hours) rather
+  than a least-squares fit, which would chase a single bad hour.
+- **Steadiness measured separately from size**, and in two ways. The share of hour-pairs that
+  rise says whether this is a trend or a wobble that ends high — but on its own that is fooled
+  by a step, since a lid left open at midday leaves two flat plateaus and three quarters of the
+  pairs across the join do rise. So the climb is also asked *where* it happened: **no single
+  hour may carry more than half of it**.
+- **The climb has to arrive somewhere new.** This is the one a week of this printer's own
+  history turned out to need. A heated box does not hold a steady reading: it dips while it is
+  warm, because the same water in warmer air reads as a lower percentage, and climbs back as it
+  cools. The AMS HT here wanders between 11% and 18% inside a day doing nothing else, and every
+  one of the **seven times a week** the first version of this would have cried wolf was a
+  recovery from one of those dips. So a rise is reported only when it leaves the reading above
+  the median of **the previous seven days**: moisture getting in makes a new high, a dip filling
+  back in does not. That is also why there is no absolute threshold — the baseline is the level
+  test, and it is each unit's own.
+
+Converting to dew point instead was tried, since that is the textbook answer to humidity that
+moves with temperature. On this data it was **worse**: at the 1–4% the AMS 2 Pro reads, one
+percent of sensor resolution is about seven degrees of dew point, so it amplified the
+quantisation into a signal and fired more than twice as often as the raw reading did.
+
+And one thing the test is told to ignore: **drying**. A cycle drives the humidity down hard and
+it climbs back afterwards, which is the strongest "rise" this will ever see and means nothing,
+so any window containing one is left alone. That is why `trends.js` records a `ams.<id>.dry`
+flag beside the readings — recorded but deliberately never charted, since `trendMeta` gives it
+no label and the page draws only the series it has a label for.
+
+Two windows are checked, a day and a half-day, the day being the headline. The rise each has to
+clear is the same number, so the shorter one is the stricter rate test and only fires on a
+faster climb; it is there so a creep that began at lunchtime is not sat on until the following
+lunchtime. Re-evaluated every ten minutes, over the last eight days of log — a week of baseline
+behind a day of window.
+
+The thresholds are in the constants at the top of `humidity.js`. They were tuned against a week
+of this printer's history, at which point **both units read quiet across all 78 three-hourly
+checks in that week**, and they are the first thing to revisit if this ever says something
+surprising. A week is not much to tune against.
 
 ### Total print time
 

@@ -102,6 +102,15 @@ label something oddly. All of it is in `web/printer.js`.
   printer ever reports one.
 - **`AMS_NAMES`** turns the module codes `n3f` and `n3s` into "AMS 2 Pro" and "AMS HT".
   Anything else falls back to "Unit \<n\>", which is correct if unexciting.
+- **Drying** reads `dry_time` and `dry_setting` off each AMS unit. A unit that does not dry, or
+  firmware that does not report it, simply never shows the strip — there is nothing to turn
+  off. The one assumption is that **`dry_time` is minutes remaining and `dry_duration` is
+  hours**, which was measured on this machine rather than documented anywhere.
+- **The humidity thresholds** at the top of `humidity.js` were tuned against one week of this
+  printer's history in this room. A different machine, a damper room or a unit that cycles its
+  temperature harder may want different numbers; `MIN_RISE`, `MIN_STEADY` and
+  `MIN_ABOVE_BASELINE` are the three that matter. Nothing breaks if they are left alone — the
+  failure mode is an advisory that is too eager or too quiet, not a broken page.
 - **The HMS wiki link** points at `/en/h2/`. Other models have their own section — change the
   URL in `#hms()` if yours does.
 - **`PRINTER_MODEL`** in `.env` is only a label; it is not read from the printer, because the
