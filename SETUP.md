@@ -144,10 +144,16 @@ label something oddly. All of it is in `web/printer.js`.
   is not the one that timestamps them, and on this printer the names run nearly three hours
   off. If your printer's history shows a video against the wrong print, that matching is in
   `timelapse.js` and the tolerance is a named constant.
-- **Which spool is feeding** is read from `device.extruder.info[].snow`, because this printer's
-  `ams.tray_now` is stale — it sat on slot 1 of the first unit through a print fed entirely from
-  another one. A printer that reports no extruder block (X1, P1, A1) falls back to `tray_now`.
-  If your page highlights the wrong spool, that is the pair of fields to look at, in
-  `web/printer.js`.
+- **Which spool is feeding** is read from `device.extruder.info[].snow` for the extruder that
+  is printing, because this printer's `ams.tray_now` is stale — it sat on slot 1 of the first
+  unit through a print fed entirely from another one. `snow` means *loaded*, though, so on a
+  two-nozzle machine with filament in both it names two slots; which of them is on the plate
+  comes from bits 4-7 of `device.extruder.state`. A printer that reports no extruder block
+  (X1, P1, A1) falls back to `tray_now`. If your page highlights the wrong spool, those are the
+  fields to look at, in `web/printer.js`.
+- **The nozzle temperature** is that same current extruder's, not `print.nozzle_temper` — the
+  top-level pair tracks extruder 0 on a two-nozzle machine however the toolhead is set, so it
+  will happily report an idle nozzle cooling to ambient while the other one prints. Single-nozzle
+  printers use the top-level pair, which is correct for them.
 - **The warning labels** are a short table of HMS codes that have been seen and checked against
   the wiki. Anything else shows its code and links out, which is still useful.

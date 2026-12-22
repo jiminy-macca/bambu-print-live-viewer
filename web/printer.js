@@ -280,25 +280,63 @@ export class Printer {
     return items;
   }
 
-  // Which AMS slots are actually feeding, as a set of (unitId << 8) | slotId.
+  // The toolhead: how many extruders there are, which one is on the plate, and which one the
+  // printer is switching to.
   //
-  // device.extruder.info[].snow is the slot that extruder is drawing from, packed that way:
-  // the AMS HT reports id 128 and reads 0x8000, a four-slot unit at id 0 reads its slot number,
-  // and 0xffff means nothing is loaded. One entry per extruder, so an H2 can legitimately be
-  // feeding from two slots at once.
+  // device.extruder.state packs all of that into one integer. Bambu Studio parses it in
+  // ExtderSystemParser::ParseV2_0 (src/slic3r/GUI/DeviceCore/DevExtruderSystem.cpp):
   //
-  // This is the only field that tells the truth here. The top-level ams.tray_now — along with
-  // tray_pre and tray_tar — sat at "0" right through a print fed entirely from the AMS HT,
-  // which lit up the first spool of the other unit on the page. Returns null on a printer with
+  //   bits 0-3    how many extruders the machine has
+  //   bits 4-7    the CURRENT extruder — the one actually printing
+  //   bits 8-11   the extruder it is switching to
+  //   bits 12-14  switch state
+  //   bits 15-18  the extruder being loaded
+  //   bit 19      busy loading
+  //
+  // This H2C read 33042 (0x8112) while the second extruder printed: 2 extruders, current 1,
+  // target 1. The count is the part worth leaning on — it is independently checkable against
+  // the length of info[], and it agreeing is what makes the current-extruder field a reading
+  // rather than a guess. Returns null when the printer reports no extruder block, or no state
+  // word to go with it, which is every single-nozzle model.
+  #toolhead() {
+    const ex = this.#raw.device?.extruder;
+    const info = ex?.info;
+    if (!Array.isArray(info) || !info.length) return null;
+    const state = this.#num(ex.state);
+    if (state == null || state < 0) return null;
+    const id = (state >>> 4) & 0xf;
+    // 0xf is Bambu's "mid-change, ask again" value, and anything else that does not name an
+    // entry we have is not something to guess about either.
+    const entry = info.find((e) => this.#num(e?.id) === id);
+    if (!entry) return null;
+    return { count: (state & 0xf) || info.length, current: id, target: (state >>> 8) & 0xf, entry };
+  }
+
+  // Which AMS slot is actually feeding, as a set of (unitId << 8) | slotId.
+  //
+  // device.extruder.info[].snow is the slot an extruder is drawing from: slot in bits 0-7, AMS
+  // id in bits 8-15, so the AMS HT at id 128 reads 0x8000 and a four-slot unit at id 0 reads
+  // its bare slot number. A slot byte of 0xff means nothing is loaded.
+  //
+  // snow says LOADED, not PRINTING, and on a two-extruder machine those differ: with filament
+  // threaded into both, a single-material print off the AMS HT still leaves the other extruder
+  // reporting the slot it is parked on, which lit up a second spool as "feeding" on the page.
+  // So only the current extruder's slot counts, and the rest is left alone. A machine that
+  // reports extruders but no usable state word falls back to every loaded slot, which is the
+  // best available answer there.
+  //
+  // The top-level ams.tray_now — along with tray_pre and tray_tar — is no substitute: it sat
+  // at "0" right through a print fed entirely from the AMS HT. Returns null on a printer with
   // no extruder block at all, where tray_now is still the best there is.
   #feeding() {
     const info = this.#raw.device?.extruder?.info;
     if (!Array.isArray(info) || !info.length) return null;
+    const head = this.#toolhead();
     const slots = new Set();
-    for (const e of info) {
+    for (const e of head ? [head.entry] : info) {
       const snow = this.#num(e?.snow);
-      if (snow == null || snow === 0xffff) continue;
-      slots.add(snow);
+      if (snow == null || snow < 0 || (snow & 0xff) === 0xff) continue;
+      slots.add(snow & 0xffff);
     }
     return slots;
   }
@@ -566,6 +604,31 @@ export class Printer {
     return { now, target: target || null };
   }
 
+  // The nozzle temperature the page shows: the one that is printing.
+  //
+  // print.nozzle_temper and nozzle_target_temper are the single-nozzle fields, and on a
+  // two-extruder machine they do not follow the toolhead — they mirror extruder 0 whether or
+  // not extruder 0 is the one on the plate. Caught mid-print with the second extruder at
+  // 250/250 off the AMS HT while the pair read 46/25, so the card showed a cooling idle nozzle
+  // against an ambient target and called it the print's.
+  //
+  // Each extruder carries its own packed temperature instead, so the current one is the answer
+  // and the legacy pair is only the fallback for printers with one nozzle. `extruder` goes out
+  // with it so the page can say which, though nothing labels it a side: see EXTRUDERS in
+  // #tools for why left and right are not something the data knows.
+  #nozzle(p) {
+    const head = this.#toolhead();
+    if (head) {
+      const t = this.#packedTemp(head.entry.temp);
+      if (t.now != null) return { ...t, extruder: head.current };
+    }
+    return {
+      now: this.#num(p.nozzle_temper),
+      target: this.#num(p.nozzle_target_temper),
+      extruder: null,
+    };
+  }
+
   // Called on every push, so no stage is missed however briefly it is set.
   #noteStage() {
     const job = String(this.#raw.job_id || this.#raw.subtask_id || this.#raw.task_id || '') || null;
@@ -688,7 +751,7 @@ export class Printer {
       layers: this.#num(p.total_layer_num),
       // Minutes the printer thinks are left.
       remaining: this.#num(p.mc_remaining_time),
-      nozzle: { now: this.#num(p.nozzle_temper), target: this.#num(p.nozzle_target_temper) },
+      nozzle: this.#nozzle(p),
       bed: { now: this.#num(p.bed_temper), target: this.#num(p.bed_target_temper) },
       // The H2 reports the chamber under device.ctc ("chamber temperature control"); older
       // models used print.chamber_temper.

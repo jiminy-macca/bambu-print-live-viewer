@@ -185,7 +185,7 @@ rather than a guess:
 | progress | `print.mc_percent`, `print.mc_remaining_time` (minutes) |
 | layer | `print.layer_num` / `print.total_layer_num` |
 | print stage | `print.stg_cur` is the current one (`-1` between jobs) and `print.stg[]` is the whole plan for the job, in order. Names are Bambu Studio's own — see below |
-| nozzle | `print.nozzle_temper` / `print.nozzle_target_temper` |
+| nozzle | `print.device.extruder.info[].temp` for the extruder that is printing — **packed**, see below. `print.nozzle_temper` / `nozzle_target_temper` are the single-nozzle fallback and **do not follow the toolhead**: on a two-extruder machine they mirror extruder 0 whichever one is on the plate |
 | bed | `print.bed_temper` / `print.bed_target_temper` |
 | chamber | `print.device.ctc.info.temp` — **the H2's own spot**; older models use `print.chamber_temper`. **Packed**, see below |
 | firmware | `info.module[]` where `name == "ota"` → `sw_ver`. **Not in the status push** — it needs the separate `get_version` request |
@@ -269,9 +269,22 @@ This is easy to miss, because with the heater off the target is 0 and the value 
 ordinary temperature — `print.device.ctc.info.temp` reads `31` with the chamber cold. It is a
 heating nozzle that gives it away: `11141156` is `0xAA0024`, meaning target 170, now 36.
 
-`#packedTemp()` in `printer.js` unpacks it. The page reads the plain top-level fields for the
-nozzle and bed and only needs this for the chamber, but anything new taken from `print.device`
+`#packedTemp()` in `printer.js` unpacks it. The page needs it for the chamber and for the
+nozzle, reads the plain top-level field for the bed, and anything new taken from `print.device`
 has to go through it.
+
+### Which nozzle the card is showing
+
+`print.nozzle_temper` and `nozzle_target_temper` are the single-nozzle fields, and on a machine
+with two extruders they **do not follow the toolhead**. They mirror extruder 0 whether or not
+extruder 0 is the one printing. Caught mid-print on this H2C: the pair read 46 → 25 while the
+second extruder sat at 250/250 feeding PETG off the AMS HT, so the card showed a cooling idle
+nozzle against an ambient target and presented it as the print's temperature.
+
+Each extruder carries its own packed temperature in `device.extruder.info[].temp`, so the page
+takes the current one's and keeps the legacy pair only as the fallback for printers with a
+single nozzle. Which extruder that was goes out with it as `nozzle.extruder`, but **nothing
+labels it a side** — see *Which hotend is which* below for why the data does not know.
 
 ### Which spool is feeding, and why `ams.tray_now` is no use
 
@@ -288,10 +301,32 @@ The truth is one level down, per extruder:
 | `device.extruder.info[].snow` | the slot that extruder is drawing from **now** |
 | `…spre` / `…star` | the previous and target slot, same encoding |
 
-`snow` packs the AMS unit's own id and the slot as `(unitId << 8) | slotId`. The AMS HT reports
-`id: 128` and reads `0x8000`; a four-slot unit at id 0 reads its plain slot number; `0xffff`
-means nothing is loaded. There is one entry per extruder, so an H2 can legitimately be feeding
-from two slots at once and the page marks both.
+`snow` packs the slot in bits 0-7 and the AMS unit's own id in bits 8-15, so it reads as
+`(unitId << 8) | slotId`. The AMS HT reports `id: 128` and reads `0x8000`; a four-slot unit at
+id 0 reads its plain slot number; a slot byte of `0xff` means nothing is loaded.
+
+**`snow` says loaded, not printing**, and on a two-extruder machine those are different things.
+With filament threaded into both, a single-material print off the AMS HT still leaves the idle
+extruder reporting the slot it is parked on — which lit a second spool as "feeding" on the page,
+PLA on the AMS 2 Pro alongside the PETG actually running. So only the **current** extruder's
+slot counts.
+
+Which one that is comes from `device.extruder.state`, a single integer that Bambu Studio parses
+in `ExtderSystemParser::ParseV2_0` (`src/slic3r/GUI/DeviceCore/DevExtruderSystem.cpp`):
+
+| Bits | What it holds |
+|---|---|
+| 0-3 | how many extruders the machine has |
+| **4-7** | **the current extruder — the one actually printing** |
+| 8-11 | the extruder it is switching to |
+| 12-14 | switch state |
+| 15-18 | the extruder being loaded |
+| 19 | busy loading |
+
+This H2C read `33042` (`0x8112`) with the second extruder printing: 2 extruders, current 1,
+target 1. The count is the part worth leaning on — it can be checked against the length of
+`info[]` without trusting anything else, and it agreeing is what makes the current-extruder
+field a reading rather than a guess.
 
 Corroboration, in case this ever needs re-checking: the feeding tray reported `state: 27` while
 every idle one reported `11`, and the extruder drawing from it had a packed temperature
@@ -326,10 +361,11 @@ each fails harmlessly:
    does the whole bay. It all lives in `EXTRUDERS` in `printer.js`, which also sets the order they are drawn
    in. Nothing else depends on it.
    The bay draws **only the positions that are occupied**, so it shows five, not a fixed six.
-4. **Which spool is feeding, on a single-slot AMS.** `ams.tray_now` is a global slot number:
-   `unit * 4 + slot` on a four-slot unit, which is confirmed. The single-slot unit here reports
-   id 128, and its own id is assumed to be its slot number. Only the four-slot case could be
-   tested, so a spool in the HT may not show its "feeding" marker.
+4. **`ams.tray_now` on a single-slot AMS.** The fallback for printers with no extruder block
+   treats it as a global slot number: `unit * 4 + slot` on a four-slot unit, which is confirmed.
+   The single-slot unit here reports id 128, and its own id is assumed to be its slot number —
+   only the four-slot case could be tested. This affects X1/P1/A1 only; the HT's marker itself
+   is confirmed, by way of `snow`, which is what this printer actually uses.
 
 ### What a warning code means
 
