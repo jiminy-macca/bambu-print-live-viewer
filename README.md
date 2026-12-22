@@ -192,6 +192,7 @@ rather than a guess:
 | Wi-Fi | `print.wifi_signal` |
 | hardware fitted | `print.nozzle_type` / `nozzle_diameter`, `device.extruder.info[]`, `device.plate.cur_id`, `ams.ams[]`, `ipcam.resolution`, and `device.fire_ext` / `device.fourth_axis` (listed only when `connect_flag` is set) |
 | AMS spools | `print.ams.ams[]` → per unit `humidity_raw` and `temp`, per tray `tray_sub_brands`/`tray_type`, `tray_color`, `remain`; `ams.tray_now` marks the one feeding |
+| which spool this is | per tray `tag_uid` (the RFID tag's own id) and `tray_uuid` (the printer's record of it), plus `tray_info_idx` (`GFG00`), `tray_id_name` (`G00-D00`) and `tray_weight` (grams on a full spool). A third-party spool has no tag and reports neither id |
 | AMS drying | per unit `dry_time` and `dry_setting`. **`dry_time` counts down in minutes remaining** — watched over four minutes on an AMS HT mid-cycle it went 576 → 572, one tick a minute. `dry_setting` is the cycle as set: `dry_filament` (the preset's name), `dry_temperature` (°C) and `dry_duration` **in hours, not minutes**. An idle unit reports `dry_time` 0 and every `dry_setting` field as `-1`, which is what makes `dry_time` the test — temperature is no use, since a unit in a warm room and one holding 45°C are only a few degrees apart at the bottom end |
 | why a drying unit's slots read empty | **Not a fault.** The spools turn during a cycle, so the filament comes out of the feed path and the tag cannot be read: `tray[]` comes back with an `id` and a `state` and nothing else. The page answers those slots from `spools.json` instead — see *What's on the page* |
 | `dry_sf_reason` | an array that appears only on a unit that is drying. It read `[6]` throughout and that is the only value ever seen, so whether it is a start reason, a stage or a fault is a guess. **Left out rather than guessed at** |
@@ -339,6 +340,44 @@ while the global numbering would call that slot 4, and there is only one four-sl
 test with. A printer that reports no `device.extruder` block at all — an X1, P1 or A1 — falls
 back to `tray_now`, which is all those have and is presumably fine on a single-extruder machine.
 
+### Filament stock: spools, not slots
+
+The AMS answers "what can I print with right now". It cannot answer "where did that spool go",
+"is this the same one that was in slot 2 last week", or "how much have I got left in the
+house" — move a spool and it looks new, take it out and it vanishes, drop a fresh one of the
+same colour in its place and nothing marks the changeover. `stock.js` keeps the other half.
+
+**Telling one spool from another.** A Bambu spool carries an RFID tag, and the tray reports
+both `tag_uid` and `tray_uuid`. Those belong to the spool, not the slot, so a tagged spool is
+followed exactly: across slots, across AMS units, across a month on a shelf. All five spools
+here are tagged.
+
+A third-party spool reports neither, so it has to be matched on appearance — the filament code,
+the colour, and its **level**, which is the part that does the work. Spools only shrink. So a
+reading belongs to the tagless record whose last level sits at or just above it, and a reading
+*higher* than that by more than a dozen points is not that spool at all: it is a new spool of
+the same kind, which is exactly what an auto-reload looks like when a run-out is swapped for a
+fresh one and the level jumps back to 100.
+
+That second path is the weaker claim and the page says so — every spool carries `identified`,
+and a matched-on-looks one gets a dashed `?` next to it.
+
+### Why consumption is tracked against a floor
+
+The level gauge wanders. One AMS HT spool was watched reading **22, 25, 26 and 27 within an
+hour** while being printed from, so it moves both ways around the truth.
+
+Summing the downward steps would charge the spool for every one of those dips and invent
+filament that was never extruded — on a 1 kg spool each phantom percent is 10 g. So usage is
+measured against a **floor**: the lowest level the spool has ever shown. A reading below the
+floor is filament that has gone and takes the floor with it; a reading above it costs nothing.
+A spool oscillating between 22 and 27 is charged once for the fall, not once per dip. The level
+on display is still the latest reading, because that is what the printer currently believes.
+
+What this deliberately does not do is tell where the filament went. A spool that leaves at 40%
+and comes back at 25% has the difference booked here, because from this end there is no way to
+know whether it was used in this printer or another one.
+
 ### Four things in here that are not verified
 
 Everything else on the page was read off the printer and checked. These three could not be, and
@@ -476,6 +515,7 @@ clears when the print is resumed; the HMS warning persists until acknowledged.
 | `web/trends.js` | the sensor log: one JSON-lines file a day under `/srv/printdata/trends/` |
 | `web/odometer.js` | total print time, banked per hotend serial in `/srv/printdata/odometer.json` |
 | `web/spools.js` | what was last in each AMS slot, in `/srv/printdata/spools.json` — so a slot the printer cannot read still says what is in it |
+| `web/stock.js` | the filament ledger — every spool ever read, in `/srv/printdata/stock.json` |
 | `web/humidity.js` | the rising-humidity test, read off the sensor log |
 | `web/hms.js` | what a warning code means, and the weekly refresh of the list |
 | `web/hms-codes.json.gz` | Bambu's published HMS and print-error descriptions, vendored |

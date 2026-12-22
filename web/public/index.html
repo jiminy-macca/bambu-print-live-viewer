@@ -77,6 +77,7 @@
           <button id="notify" title="Tell me when a print finishes">Notify me</button>
           <button id="history-btn" title="The last ten prints">History</button>
           <button id="sensors-btn" title="Humidity, temperatures and filament over time">Sensors</button>
+          <button id="stock-btn" title="Every spool seen, where it is and what is left on it">Filament Stock</button>
           <button id="fullscreen" title="Fullscreen">Fullscreen</button>
         </div>
       </div>
@@ -142,6 +143,16 @@
     <button id="sensors-close" class="ghost">Close</button>
   </div>
   <div id="sensors-body"></div>
+</dialog>
+
+<!-- Every spool the printer has read, as spools rather than as slots. -->
+<dialog id="stock" aria-label="Filament stock">
+  <div class="dialog-head">
+    <h2>Filament Stock</h2>
+    <span id="stock-totals" class="dim"></span>
+    <button id="stock-close" class="ghost">Close</button>
+  </div>
+  <div id="stock-body"></div>
 </dialog>
 
 <!-- What a warning code means. The printer gives a number; this is where it gets a sentence. -->

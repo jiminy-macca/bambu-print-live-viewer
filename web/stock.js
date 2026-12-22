@@ -1,0 +1,347 @@
+// Every spool the printer has ever read, what is left on it, and where it has been.
+//
+// The AMS reports what is in each slot right now. That answers "what can I print with", and
+// nothing else: move a spool to another slot and it looks like a new one, take it out and it
+// vanishes, put a fresh one of the same colour in its place and nothing marks the changeover.
+// This file keeps the other half — a spool as a thing with a history, independent of the hole
+// it is sitting in.
+//
+// ## Telling one spool from another
+//
+// A Bambu spool carries an RFID tag, and the AMS reports the tag's own id (`tag_uid`) along
+// with the uuid the printer keeps against it (`tray_uuid`). Those are the spool, not the slot,
+// so a tagged spool is tracked exactly: it keeps its identity across slots, across AMS units,
+// and across being taken out for a week. Both are recorded, the tag preferred, because a tag
+// that reads but has no uuid is likelier than the reverse.
+//
+// A third-party spool has no tag and reports neither, so it has to be matched on what it looks
+// like: the filament code, the colour, and — the part that does the real work — its level.
+// Spools only ever shrink. So of the tagless records that are not currently sitting in another
+// slot, the one this reading belongs to is the one whose last known level is at or just above
+// what is being reported now. A reading that is HIGHER than the record by more than
+// REPLACED_BY is not that spool at all, it is a new spool of the same kind — which is exactly
+// what an auto-reload looks like when a run-out is swapped for a fresh one and the level jumps
+// back to 100. See `#matchUntagged`.
+//
+// That matching is the weaker half of this file and it is marked as such: every spool carries
+// `identified`, true when a tag named it and false when it was matched by appearance, so the
+// page can say which claim it is making. Every spool here is a tagged one, so the fallback is
+// reasoned from the field semantics rather than watched in the wild.
+//
+// ## Levels and what gets used
+//
+// `remain` is a whole-number percentage, so on a 1 kg spool one step is 10 g.
+//
+// The gauge is noisy. The AMS HT was watched reading 22, 25, 26 and 27 for one spool inside an
+// hour while printing from it, so the level wanders both ways around the truth. Summing the
+// downward steps would charge every one of those dips to the spool and quietly invent filament
+// that was never extruded.
+//
+// So consumption is tracked against a **floor**: the lowest level this spool has ever shown.
+// A reading below the floor is filament that has gone, and moves the floor down with it; a
+// reading above it is noise and costs nothing. A spool oscillating between 22 and 27 is
+// therefore charged once for the fall to 22, not once per dip. The level on display is still
+// the latest reading, because that is what the printer currently believes.
+//
+// What this does NOT do is charge a spool for filament used while it was out of the machine.
+// A spool that leaves at 40% and comes back at 25% has the difference recorded against the
+// floor as if it had happened here, because there is no way to tell from this end whether it
+// went through this printer or another one.
+//
+// History is thinned to one point per level change, plus one per move between slots, so a
+// spool's line is as long as its life is eventful rather than as long as the uptime.
+
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+
+const WRITE_EVERY = 60_000;
+// A level this much above a record's floor is a different spool, not that spool refilled. It
+// has to clear the gauge's own wandering — 5 points of it were seen on the AMS HT — and sit
+// well below a fresh-spool jump, which lands at or near 100 from wherever the old one ran out.
+// The cost of setting it too high is only on tagless spools, and only when one is swapped out
+// while still nearly full; a tagged spool never takes this path.
+const REPLACED_BY = 12;
+// How far a reading may sit BELOW a record's last level and still be the same spool. A spool
+// used in another printer, or spliced by hand, comes back lower; this is generous because the
+// alternative — inventing a second record for a spool that simply went away and came back —
+// is the worse mistake, and a tagged spool never takes this path at all.
+const DRIFT_DOWN = 100;
+// Points per spool. A spool is one point per level step, so a 1 kg spool run to nothing is
+// about a hundred, and the rest is slot moves.
+const MAX_POINTS = 400;
+// Spools are kept far longer than the sensor log: the whole point is the ones NOT in the AMS.
+const KEEP_FOR = 2 * 365 * 86_400_000;
+const MAX_SPOOLS = 300;
+
+const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+
+export class Stock {
+  #file;
+  #spools = new Map(); // key -> record
+  #loaded = null;
+  #dirty = false;
+  #wroteAt = 0;
+  #writing = null;
+  #seq = 0;
+
+  constructor({ dataDir }) {
+    this.#file = path.join(dataDir || './data', 'stock.json');
+    this.#load();
+  }
+
+  async #load() {
+    if (this.#loaded) return this.#loaded;
+    this.#loaded = (async () => {
+      try {
+        const raw = JSON.parse(await fsp.readFile(this.#file, 'utf8'));
+        if (raw?.v !== 1 || !raw.spools) return;
+        const cutoff = Date.now() - KEEP_FOR;
+        for (const [key, s] of Object.entries(raw.spools)) {
+          const lastSeen = Number(s?.lastSeen);
+          if (!Number.isFinite(lastSeen) || lastSeen < cutoff) continue;
+          if (typeof s.material !== 'string' || !s.material) continue;
+          this.#spools.set(key, {
+            key,
+            tag: typeof s.tag === 'string' ? s.tag : null,
+            uuid: typeof s.uuid === 'string' ? s.uuid : null,
+            identified: !!s.identified,
+            material: s.material,
+            type: typeof s.type === 'string' ? s.type : null,
+            colour: typeof s.colour === 'string' ? s.colour : null,
+            code: typeof s.code === 'string' ? s.code : null,
+            sku: typeof s.sku === 'string' ? s.sku : null,
+            weight: Number.isFinite(Number(s.weight)) ? Number(s.weight) : null,
+            remain: Number.isFinite(Number(s.remain)) ? Number(s.remain) : null,
+            floor: Number.isFinite(Number(s.floor)) ? Number(s.floor) : null,
+            used: Number.isFinite(Number(s.used)) ? Number(s.used) : 0,
+            slot: typeof s.slot === 'string' ? s.slot : null,
+            firstSeen: Number(s.firstSeen) || lastSeen,
+            lastSeen,
+            points: Array.isArray(s.points)
+              ? s.points
+                .filter((pt) => Array.isArray(pt) && Number.isFinite(Number(pt[0])))
+                .slice(-MAX_POINTS)
+                .map((pt) => [Number(pt[0]), pt[1] == null ? null : Number(pt[1]), pt[2] ?? null])
+              : [],
+          });
+          const n = Number(String(key).split('#')[1]);
+          if (Number.isFinite(n) && n >= this.#seq) this.#seq = n + 1;
+        }
+      } catch { /* no file yet, or a damaged one: it rebuilds from what the printer reports */ }
+    })();
+    return this.#loaded;
+  }
+
+  // A tagged spool's key never changes, so the tag is the key. A tagless one gets a counter,
+  // because "PLA Basic in black" is a description of a product and may well name two spools.
+  static #tagKey(tray) {
+    if (tray.tag) return `t:${tray.tag}`;
+    if (tray.uuid) return `u:${tray.uuid}`;
+    return null;
+  }
+
+  static #family(tray) {
+    return `${tray.code || tray.material || '?'}|${tray.colour || '?'}`;
+  }
+
+  // Which tagless record, if any, this reading continues. Candidates are the records of the
+  // same kind and colour that are not currently accounted for by another slot; among those,
+  // the one whose last level sits closest at or above this reading. A reading above the
+  // record's level by more than REPLACED_BY is a different spool — the fresh one that an
+  // auto-reload just swapped in — and matches nothing here.
+  #matchUntagged(tray, slotKey, claimed) {
+    const family = Stock.#family(tray);
+    const remain = typeof tray.remain === 'number' ? tray.remain : null;
+    let best = null;
+    for (const s of this.#spools.values()) {
+      if (s.identified || claimed.has(s.key)) continue;
+      if (Stock.#family(s) !== family) continue;
+      // A record already sitting in a different slot is that other spool, not this one.
+      if (s.slot && s.slot !== slotKey && claimed.has(s.key)) continue;
+      const level = s.floor ?? s.remain;
+      if (remain != null && level != null) {
+        if (remain > level + REPLACED_BY) continue;
+        if (remain < level - DRIFT_DOWN) continue;
+      }
+      // Prefer the record already in this slot, then the closest level above the reading.
+      const score = (s.slot === slotKey ? -1000 : 0)
+        + (remain != null && level != null ? Math.abs(level - remain) : 50);
+      if (!best || score < best.score) best = { spool: s, score };
+    }
+    return best?.spool || null;
+  }
+
+  // Read the AMS and bring every spool in it up to date. Slots the printer cannot read are
+  // skipped entirely: a drying cycle makes every slot go quiet, and a spool is not gone just
+  // because nothing can see it. Spools.recall's `remembered` is deliberately not used here —
+  // a memory is not a reading, and a ledger built partly from its own past is a rumour.
+  async observe(status) {
+    if (!status?.online || !Array.isArray(status.ams)) return;
+    await this.#load();
+
+    const now = Date.now();
+    const claimed = new Set();
+    const present = new Set();
+
+    for (const unit of status.ams) {
+      for (const tray of unit.trays || []) {
+        if (tray.empty || !tray.material) continue;
+        const slotKey = `${unit.id}/${tray.id}`;
+        const remain = typeof tray.remain === 'number' ? clamp(tray.remain, 0, 100) : null;
+
+        let spool = null;
+        const tagKey = Stock.#tagKey(tray);
+        if (tagKey) {
+          spool = this.#spools.get(tagKey) || null;
+        } else {
+          spool = this.#matchUntagged(tray, slotKey, claimed);
+        }
+
+        if (!spool) {
+          const key = tagKey || `k:${Stock.#family(tray)}#${this.#seq++}`;
+          spool = {
+            key,
+            tag: tray.tag || null,
+            uuid: tray.uuid || null,
+            identified: !!tagKey,
+            material: tray.material,
+            type: tray.type || null,
+            colour: tray.colour || null,
+            code: tray.code || null,
+            sku: tray.sku || null,
+            weight: tray.weight || null,
+            remain,
+            floor: remain,
+            used: 0,
+            slot: slotKey,
+            firstSeen: now,
+            lastSeen: now,
+            points: [[now, remain, slotKey]],
+          };
+          this.#spools.set(key, spool);
+          this.#dirty = true;
+        } else {
+          // Only a new low is filament that went through the nozzle. Anything above the floor
+          // is the gauge wandering, and costs nothing.
+          if (remain != null) {
+            if (spool.floor == null) {
+              spool.floor = remain;
+            } else if (remain < spool.floor) {
+              const grams = ((spool.floor - remain) / 100) * (spool.weight || tray.weight || 1000);
+              spool.used += grams;
+              spool.floor = remain;
+              this.#dirty = true;
+            }
+          }
+          const moved = spool.slot !== slotKey;
+          const stepped = remain != null && spool.remain !== remain;
+          if (moved || stepped) {
+            spool.points.push([now, remain, slotKey]);
+            if (spool.points.length > MAX_POINTS) spool.points.splice(0, spool.points.length - MAX_POINTS);
+            this.#dirty = true;
+          }
+          // Everything the printer can read wins over what was written down, except the tag,
+          // which a record keeps once it has one.
+          spool.material = tray.material;
+          spool.type = tray.type || spool.type;
+          spool.colour = tray.colour || spool.colour;
+          spool.code = tray.code || spool.code;
+          spool.sku = tray.sku || spool.sku;
+          spool.weight = tray.weight || spool.weight;
+          spool.tag = spool.tag || tray.tag || null;
+          spool.uuid = spool.uuid || tray.uuid || null;
+          if (remain != null) spool.remain = remain;
+          spool.slot = slotKey;
+          spool.lastSeen = now;
+        }
+        claimed.add(spool.key);
+        present.add(spool.key);
+      }
+    }
+
+    // A spool that is no longer in any slot keeps its level and its history; it just stops
+    // being somewhere. Done after the loop so a spool that moved slots is not briefly homeless.
+    for (const s of this.#spools.values()) {
+      if (s.slot && !present.has(s.key)) {
+        s.slot = null;
+        this.#dirty = true;
+      }
+    }
+
+    if (!this.#dirty || this.#writing || now - this.#wroteAt < WRITE_EVERY) return;
+    this.#wroteAt = now;
+    this.#dirty = false;
+    this.#writing = this.#save().finally(() => { this.#writing = null; });
+    await this.#writing;
+  }
+
+  async #save() {
+    const cutoff = Date.now() - KEEP_FOR;
+    const all = [...this.#spools.values()]
+      .filter((s) => {
+        if (s.lastSeen >= cutoff) return true;
+        this.#spools.delete(s.key);
+        return false;
+      })
+      .sort((a, b) => b.lastSeen - a.lastSeen);
+    // If it ever grows past the cap, the ones dropped are those longest out of the machine.
+    for (const s of all.slice(MAX_SPOOLS)) this.#spools.delete(s.key);
+
+    const spools = {};
+    for (const s of all.slice(0, MAX_SPOOLS)) {
+      spools[s.key] = {
+        tag: s.tag, uuid: s.uuid, identified: s.identified,
+        material: s.material, type: s.type, colour: s.colour, code: s.code, sku: s.sku,
+        weight: s.weight, remain: s.remain, floor: s.floor, used: Math.round(s.used),
+        slot: s.slot, firstSeen: s.firstSeen, lastSeen: s.lastSeen,
+        points: s.points,
+      };
+    }
+    const body = JSON.stringify({ v: 1, spools }, null, 1);
+    await fsp.mkdir(path.dirname(this.#file), { recursive: true });
+    const tmp = `${this.#file}.tmp`;
+    await fsp.writeFile(tmp, body);
+    await fsp.rename(tmp, this.#file);
+  }
+
+  // The ledger, loaded first so the dialog is not empty for the first minute after a restart.
+  // Loaded spools come first, each with where it is; the rest follow by when they were last
+  // seen. `names` maps an AMS id to what that unit is called, so the page need not know.
+  async read(names = {}) {
+    await this.#load();
+    const spools = [...this.#spools.values()]
+      .map((s) => {
+        const [unit, slot] = s.slot ? s.slot.split('/') : [null, null];
+        return {
+          key: s.key,
+          identified: s.identified,
+          material: s.material,
+          type: s.type,
+          colour: s.colour,
+          code: s.code,
+          sku: s.sku,
+          weight: s.weight,
+          remain: s.remain,
+          used: Math.round(s.used),
+          loaded: !!s.slot,
+          unit: unit == null ? null : (names[unit] || `AMS ${unit}`),
+          slot: slot == null ? null : Number(slot) + 1,
+          firstSeen: s.firstSeen,
+          lastSeen: s.lastSeen,
+          moves: new Set(s.points.map((pt) => pt[2]).filter(Boolean)).size,
+          points: s.points.map(([at, remain]) => [at, remain]),
+        };
+      })
+      .sort((a, b) => (b.loaded ? 1 : 0) - (a.loaded ? 1 : 0) || b.lastSeen - a.lastSeen);
+
+    return {
+      spools,
+      // Grams, over every spool this has ever watched — the running total of what has gone
+      // through the machine since the ledger started, not since the printer was new.
+      used: spools.reduce((sum, s) => sum + s.used, 0),
+      // What is on the shelf: everything with a level, loaded or not.
+      stock: spools.reduce((sum, s) => sum
+        + (s.remain != null ? (s.remain / 100) * (s.weight || 1000) : 0), 0),
+    };
+  }
+}

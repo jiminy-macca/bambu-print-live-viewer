@@ -1683,6 +1683,157 @@ async function openSensors() {
   }
 }
 
+// ---------------------------------------------------------------------------------------
+// Filament Stock — the spools themselves, rather than the slots they happen to be sitting in.
+
+const stockBtn = document.getElementById('stock-btn');
+const stockDialog = document.getElementById('stock');
+const stockBody = document.getElementById('stock-body');
+const stockTotals = document.getElementById('stock-totals');
+const stockClose = document.getElementById('stock-close');
+
+const grams = (g) => (g >= 1000 ? `${(g / 1000).toFixed(2)} kg` : `${Math.round(g)} g`);
+
+// "today", "3 days ago" — a ledger is read for how long ago, not for the clock time.
+function ago(at) {
+  if (!at) return '';
+  const days = Math.floor((Date.now() - at) / 86_400_000);
+  if (days <= 0) return 'today';
+  if (days === 1) return 'yesterday';
+  if (days < 30) return `${days} days ago`;
+  const months = Math.round(days / 30);
+  return months <= 1 ? 'a month ago' : `${months} months ago`;
+}
+
+// A spool's level over its life, as a bare line. No axes: the number is already written beside
+// it, and what this adds is the shape — a steady slope is a spool being printed from, a flat
+// run with a step is one that went away and came back.
+function spoolSpark(points) {
+  const pts = points.filter((pt) => pt[1] != null);
+  const box = el('span', 'spark');
+  if (pts.length < 2) return box;
+  const W = 72;
+  const H = 18;
+  const t0 = pts[0][0];
+  const span = Math.max(1, pts[pts.length - 1][0] - t0);
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.setAttribute('width', W);
+  svg.setAttribute('height', H);
+  svg.setAttribute('aria-hidden', 'true');
+  const line = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+  line.setAttribute('points', pts
+    .map(([at, r]) => `${(((at - t0) / span) * (W - 2) + 1).toFixed(1)},${(H - 1 - (r / 100) * (H - 2)).toFixed(1)}`)
+    .join(' '));
+  svg.append(line);
+  box.append(svg);
+  return box;
+}
+
+function renderStock(data) {
+  stockBody.replaceChildren();
+  const spools = data.spools || [];
+  stockTotals.textContent = spools.length
+    ? `${grams(data.stock)} on ${spools.length} spool${spools.length === 1 ? '' : 's'} · ${grams(data.used)} used`
+    : '';
+
+  if (!spools.length) {
+    stockBody.append(el('p', 'dim', 'No spools recorded yet. The ledger fills as the printer'
+      + ' reads them, so this stays empty until an AMS has something in it.'));
+    return;
+  }
+
+  const groups = [
+    ['In the AMS now', spools.filter((s) => s.loaded)],
+    ['Elsewhere', spools.filter((s) => !s.loaded)],
+  ];
+
+  for (const [title, list] of groups) {
+    if (!list.length) continue;
+    stockBody.append(el('h3', 'stock-head', title));
+    const table = el('table', 'stock-table');
+    const head = el('tr', 'stock-cols');
+    for (const [label, cls] of [['Spool', 'stock-what'], ['Where', 'stock-where'],
+      ['Level', 'stock-level'], ['', 'stock-spark'], ['Used', 'stock-used']]) {
+      head.append(el('th', cls, label));
+    }
+    const thead = el('thead');
+    thead.append(head);
+    table.append(thead);
+    const tbody = el('tbody');
+    for (const s of list) {
+      const tr = el('tr');
+
+      const first = el('td', 'stock-what');
+      const chip = el('span', `chip${s.colour ? '' : ' empty'}`);
+      if (s.colour) chip.style.background = s.colour;
+      first.append(chip);
+      const names = el('span', 'stock-names');
+      names.append(el('strong', null, s.material || 'Unknown'));
+      const sub = [s.sku, s.code].filter(Boolean).join(' · ');
+      if (sub) names.append(el('span', 'dim', sub));
+      first.append(names);
+      // A spool matched on looks rather than named by its tag is a weaker claim, and says so.
+      if (!s.identified) {
+        const guess = el('span', 'stock-guess', '?');
+        guess.title = 'No RFID tag on this spool, so it is matched by kind, colour and level.'
+          + ' A spool that moves slots is followed; two identical spools may be confused.';
+        first.append(guess);
+      }
+      tr.append(first);
+
+      tr.append(el('td', 'stock-where', s.loaded ? `${s.unit} · slot ${s.slot}` : `last seen ${ago(s.lastSeen)}`));
+
+      const level = el('td', 'stock-level');
+      if (s.remain == null) {
+        level.append(el('span', 'dim', '—'));
+      } else {
+        const bar = el('span', 'bar');
+        const fill = el('span', 'bar-fill');
+        fill.style.width = `${s.remain}%`;
+        if (s.remain <= 15) fill.classList.add('low');
+        bar.append(fill);
+        level.append(bar, el('span', 'stock-pct', `${s.remain}%`));
+      }
+      tr.append(level);
+
+      const spark = el('td', 'stock-spark');
+      spark.append(spoolSpark(s.points || []));
+      tr.append(spark);
+      const used = el('td', 'stock-used', s.used ? grams(s.used) : '—');
+      used.title = s.used
+        ? `${grams(s.used)} has come off this spool since it was first read, ${ago(s.firstSeen)}.`
+        : 'Nothing has come off this spool since it was first read.';
+      tr.append(used);
+      tbody.append(tr);
+    }
+    table.append(tbody);
+    stockBody.append(table);
+  }
+
+  stockBody.append(el('p', 'stock-note', 'Spools with an RFID tag are followed by the tag, so'
+    + ' they keep their history across slots and across being taken out. Tagless spools are'
+    + ' matched on kind, colour and level, and a level that jumps up is read as a new spool.'));
+}
+
+async function openStock() {
+  stockBody.replaceChildren(el('p', 'dim', 'Loading…'));
+  stockTotals.textContent = '';
+  stockDialog.showModal();
+  try {
+    const res = await fetch('/api/stock', { cache: 'no-store' });
+    renderStock(await res.json());
+  } catch {
+    stockBody.replaceChildren(el('p', 'dim', 'Could not read the filament ledger.'));
+  }
+}
+
+stockBtn.addEventListener('click', openStock);
+stockClose.addEventListener('click', () => stockDialog.close());
+stockDialog.addEventListener('click', (e) => {
+  if (e.target === stockDialog) stockDialog.close();
+});
+
 sensorsBtn.addEventListener('click', openSensors);
 sensorsClose.addEventListener('click', () => sensorsDialog.close());
 sensorsDialog.addEventListener('click', (e) => {

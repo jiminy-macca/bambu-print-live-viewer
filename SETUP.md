@@ -159,5 +159,11 @@ label something oddly. All of it is in `web/printer.js`.
   `web/printer.js` says position 0 is the left extruder and position 1 the right, which is
   **this machine, checked by eye**; if your toolhead panel has them the wrong way round, that
   one-line constant is the only thing to change and the progress card follows it.
+- **Filament Stock** is a ledger of spools rather than slots, in `/srv/printdata/stock.json`.
+  Bambu spools are followed by their RFID tag, so they keep their history across slots and
+  across being taken out of the machine; spools with no tag are matched on kind, colour and
+  level, and a level that jumps upward is read as a new spool rather than a refill. Usage is
+  measured against the lowest level a spool has shown, not every downward step, because the
+  gauge wanders by a few percent either way. Delete the file to start the ledger over.
 - **The warning labels** are a short table of HMS codes that have been seen and checked against
   the wiki. Anything else shows its code and links out, which is still useful.

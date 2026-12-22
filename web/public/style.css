@@ -902,3 +902,60 @@ dialog#sensors[open] { display: flex; flex-direction: column; }
   .dialog-head { flex-wrap: wrap; }
   #sensors .range { order: 3; width: 100%; margin-left: 0; }
 }
+
+/* Filament Stock — every spool, not every slot. Same shell as the sensors dialog. */
+dialog#stock {
+  width: min(54rem, calc(100vw - 2rem));
+  max-height: min(86svh, 50rem);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--text);
+  padding: 0;
+  overflow: hidden;
+}
+dialog#stock::backdrop { background: rgb(0 0 0 / 0.6); }
+dialog#stock[open] { display: flex; flex-direction: column; }
+#stock-body { padding: 0.25rem 1rem 1rem; overflow-y: auto; flex: 1 1 auto; min-height: 0; }
+#stock-totals { margin-left: auto; font-size: 0.82rem; white-space: nowrap; }
+
+.stock-head {
+  margin: 0.9rem 0 0.35rem; font-size: 0.72rem; letter-spacing: 0.08em;
+  text-transform: uppercase; color: var(--dim); font-weight: 600;
+}
+.stock-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+.stock-table td { padding: 0.4rem 0.5rem 0.4rem 0; border-top: 1px solid var(--border); vertical-align: middle; }
+.stock-table tr:first-child td { border-top: 0; }
+
+.stock-what { display: flex; align-items: center; gap: 0.5rem; }
+.stock-names { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; }
+.stock-names .dim { font-size: 0.74rem; }
+/* A spool matched on appearance rather than named by a tag: a weaker claim, marked as one. */
+.stock-guess {
+  flex: none; width: 1.05rem; height: 1.05rem; border-radius: 50%;
+  border: 1px dashed var(--dim); color: var(--dim);
+  font-size: 0.7rem; line-height: 1rem; text-align: center; cursor: help;
+}
+.stock-where { color: var(--dim); white-space: nowrap; }
+.stock-level { white-space: nowrap; }
+.bar {
+  display: inline-block; width: 4.5rem; height: 0.42rem; border-radius: 3px;
+  background: #222835; overflow: hidden; vertical-align: middle;
+}
+.bar-fill { display: block; height: 100%; background: var(--accent); }
+.bar-fill.low { background: #c2683a; }
+.stock-pct { margin-left: 0.45rem; font-variant-numeric: tabular-nums; }
+.stock-spark { width: 72px; }
+.spark svg { display: block; }
+.spark polyline { fill: none; stroke: var(--dim); stroke-width: 1.2; stroke-linejoin: round; }
+.stock-used { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; cursor: help; }
+.stock-note { margin: 1rem 0 0; font-size: 0.74rem; color: var(--dim); line-height: 1.5; }
+
+@media (max-width: 34rem) {
+  .stock-spark, .stock-where { display: none; }
+}
+.stock-cols th {
+  padding: 0 0.5rem 0.3rem 0; text-align: left; font-weight: 600;
+  font-size: 0.68rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--dim);
+}
+.stock-cols th.stock-used { text-align: right; }

@@ -229,6 +229,15 @@ export class Printer {
     return typeof value === 'number' && Number.isFinite(value) ? value : null;
   }
 
+  // An identifier the printer reports as a hex string. All zeros means it has nothing to say,
+  // which is not the same as an id, so it comes back null.
+  #id(value) {
+    if (typeof value !== 'string') return null;
+    const v = value.trim();
+    if (!v || /^0+$/.test(v)) return null;
+    return v;
+  }
+
   // What to call the AMS unit with this id, from the module list.
   #amsName(unitId) {
     for (const m of this.#modules) {
@@ -408,9 +417,24 @@ export class Printer {
             empty,
             // "PETG Basic" where the spool is a Bambu one with a readable tag, else the bare type.
             material: empty ? null : t.tray_sub_brands || t.tray_type || null,
+            // The bare family — "PETG" where material is "PETG Basic".
+            type: empty || typeof t.tray_type !== 'string' ? null : t.tray_type || null,
             colour: empty || !colour || colour === '000000' && !t.tray_type ? null : `#${colour}`,
             remain: empty ? null : this.#num(t.remain),
             active: !!active,
+            // What identifies this particular spool, rather than this kind of filament. A Bambu
+            // spool carries an RFID tag, and the AMS reports both the tag's own id and the uuid
+            // the printer keeps against it; a third-party spool has no tag and reports neither,
+            // which is what the stock ledger's fallback matching is for. An all-zero tag is the
+            // printer saying "nothing read", not a tag whose id happens to be zero.
+            tag: empty ? null : this.#id(t.tag_uid),
+            uuid: empty ? null : this.#id(t.tray_uuid),
+            // GFG00 — the filament code, stable across colours of one product line.
+            code: empty || typeof t.tray_info_idx !== 'string' ? null : t.tray_info_idx || null,
+            // G00-D00 — Bambu's own name for this product and colour.
+            sku: empty || typeof t.tray_id_name !== 'string' ? null : t.tray_id_name || null,
+            // Grams of filament on a full spool, which is what turns a percentage into a weight.
+            weight: empty ? null : this.#num(Number(t.tray_weight)) || null,
           };
         }),
       };

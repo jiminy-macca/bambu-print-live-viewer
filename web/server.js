@@ -19,9 +19,10 @@ import { Trends } from './trends.js';
 import { Odometer } from './odometer.js';
 import { Spools } from './spools.js';
 import { HumidityWatch } from './humidity.js';
+import { Stock } from './stock.js';
 import { HmsCodes } from './hms.js';
 
-export const VERSION = '0.23';
+export const VERSION = '0.24';
 
 const PORT = Number(process.env.PORT || 3400);
 // Where mediamtx serves HLS, and the path name inside it.
@@ -80,6 +81,10 @@ const odometer = new Odometer({ dataDir: process.env.DATA_DIR });
 // the machine exactly when someone is most likely to be wondering — see spools.js.
 const spools = new Spools({ dataDir: process.env.DATA_DIR });
 
+// Every spool the printer has ever read, tracked as a spool rather than as a slot: where it
+// has been, what is left on it, and how much has gone through it — see stock.js.
+const stock = new Stock({ dataDir: process.env.DATA_DIR });
+
 // Whether any desiccant box is slowly losing its seal. Reads the sensor log rather than the
 // printer: the answer is a day-long trend, and the printer only ever reports now.
 const humidity = new HumidityWatch({ trends });
@@ -122,6 +127,8 @@ setInterval(() => {
   // Deliberately fed the printer's own reading, never the remembered one: a slot answered from
   // memory must not be written back as though it had been read again.
   spools.observe(status).catch(() => { /* nor the spool memory */ });
+  // Same reasoning, and for the same reason reads the printer rather than the page's version.
+  stock.observe(status).catch(() => { /* nor the filament ledger */ });
   humidity.refresh(status).catch(() => { /* nor the humidity watch */ });
   hmsCodes.maybeRefresh().catch(() => { /* nor a stale code table */ });
 }, 2000).unref?.();
@@ -513,6 +520,13 @@ const server = http.createServer((req, res) => {
   }
   if (urlPath === '/api/history') {
     return serveHistory(req, res);
+  }
+  if (urlPath === '/api/stock') {
+    // The unit names come from the printer's module list, so the ledger can say "AMS HT"
+    // rather than "AMS 128" without stock.js having to know anything about AMS hardware.
+    const names = {};
+    for (const unit of printer.status().ams || []) names[unit.id] = unit.name;
+    return stock.read(names).then((data) => send(res, 200, data), () => send(res, 500, 'stock unavailable'));
   }
   const timelapse = TIMELAPSE_PATH.exec(urlPath);
   if (timelapse) {
