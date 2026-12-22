@@ -124,6 +124,10 @@ const AMS_NAMES = {
   n3s: 'AMS HT',
 };
 
+// Which side of the carriage each extruder position is on, as you face the machine. Nothing in
+// the data says — see EXTRUDERS in #tools for where it came from and why it was corrected.
+const EXTRUDER_SIDES = ['Left', 'Right'];
+
 export class Printer {
   #client = null;
   #raw = {};
@@ -420,10 +424,21 @@ export class Printer {
   // mounts — they line up with device.extruder.info[] — and everything from 16 up is the bay.
   //
   // Which family of hotend sits where is NOT in the data — `type` (HS00/HS01) tracks the bore,
-  // not the family — so it comes from the user (2026-11-28): position 1 is the LEFT extruder
-  // and holds a standard H2 nozzle, position 0 is the RIGHT one and holds an induction nozzle,
-  // as does the whole bay. EXTRUDERS below is the only place that mapping lives, and it also
-  // sets the order the two are drawn in: left first, as you face the machine.
+  // not the family — and neither is which side is which. Family goes by position and the data
+  // does settle it: position 0 reports a serial and a wear figure, so it is the induction one,
+  // and position 1 reports `sn: "N/A"` and no wear, so it is the standard H2 nozzle, which has
+  // no electronics to answer with. The bay is induction throughout.
+  //
+  // The sides come from the user, and they are the other way round from how they were first
+  // recorded: **position 0 is the LEFT extruder and position 1 is the RIGHT one** (2026-12-22,
+  // corrected from 2026-11-28, confirmed by which one was printing — the current extruder read
+  // 1 while the right-hand nozzle was laying down PETG). Bambu's own code hints at the same
+  // reversal: DevExtder::to_physical_extruder_id swaps ids 0 and 1 whenever there are two.
+  // So the induction hotend is on the left and the plain one on the right.
+  //
+  // EXTRUDERS below is the only place that mapping lives, and it also sets the order the two
+  // are drawn in: left first, as you face the machine. `label` is just position + 1, so it
+  // belongs to the position and did not move when the sides did.
   //
   // A standard H2 nozzle has no electronics, so the printer can describe it (its exist bit is
   // set, with a type and a bore) but cannot identify it: no serial, no wear, no running total.
@@ -444,8 +459,8 @@ export class Printer {
     }
 
     const EXTRUDERS = [
-      { position: 1, side: 'Left', label: 'Extruder 2', family: 'standard' },
-      { position: 0, side: 'Right', label: 'Extruder 1', family: 'induction' },
+      { position: 0, side: EXTRUDER_SIDES[0], label: 'Extruder 1', family: 'induction' },
+      { position: 1, side: EXTRUDER_SIDES[1], label: 'Extruder 2', family: 'standard' },
     ];
 
     const describe = (n) => {
@@ -614,18 +629,21 @@ export class Printer {
   //
   // Each extruder carries its own packed temperature instead, so the current one is the answer
   // and the legacy pair is only the fallback for printers with one nozzle. `extruder` goes out
-  // with it so the page can say which, though nothing labels it a side: see EXTRUDERS in
-  // #tools for why left and right are not something the data knows.
+  // with it so the page can name the side, by way of EXTRUDERS in #tools — the data itself has
+  // no idea which of the two is on the left.
   #nozzle(p) {
     const head = this.#toolhead();
     if (head) {
       const t = this.#packedTemp(head.entry.temp);
-      if (t.now != null) return { ...t, extruder: head.current };
+      if (t.now != null) {
+        return { ...t, extruder: head.current, side: EXTRUDER_SIDES[head.current] ?? null };
+      }
     }
     return {
       now: this.#num(p.nozzle_temper),
       target: this.#num(p.nozzle_target_temper),
       extruder: null,
+      side: null,
     };
   }
 

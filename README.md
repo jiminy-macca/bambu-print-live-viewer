@@ -283,8 +283,10 @@ nozzle against an ambient target and presented it as the print's temperature.
 
 Each extruder carries its own packed temperature in `device.extruder.info[].temp`, so the page
 takes the current one's and keeps the legacy pair only as the fallback for printers with a
-single nozzle. Which extruder that was goes out with it as `nozzle.extruder`, but **nothing
-labels it a side** — see *Which hotend is which* below for why the data does not know.
+single nozzle. Which extruder it came from goes out with it as `nozzle.extruder`, and the side
+as `nozzle.side`, so the row on the progress card reads *Right nozzle* rather than *Nozzle* —
+on a machine that swaps mid-job, two numbers with no label are not much of an answer. The side
+itself is not in the data; see point 3 of *Four things in here that are not verified*.
 
 ### Which spool is feeding, and why `ams.tray_now` is no use
 
@@ -354,13 +356,22 @@ each fails harmlessly:
    the only module in Bambu's entire list carrying a published **front door** code — and `9600`
    here is the **chamber** one. The door is `A700`, which does not appear anywhere in the list
    at all. Reading the module across would have got both of them exactly the wrong way round.
-3. **Which hotend is which family, and which side it is on.** Neither is in the data — `type`
-   (`HS00`/`HS01`) tracks the bore, not the family, and nothing says left from right. Both were
-   confirmed by hand against the printer: **position 1 is the left extruder** and carries a
-   standard H2 nozzle, **position 0 is the right one** and carries an induction nozzle, as
-   does the whole bay. It all lives in `EXTRUDERS` in `printer.js`, which also sets the order they are drawn
-   in. Nothing else depends on it.
-   The bay draws **only the positions that are occupied**, so it shows five, not a fixed six.
+3. **Which side each extruder is on.** Not in the data at all, and it was recorded backwards
+   for three weeks: **position 0 is the LEFT extruder, position 1 is the RIGHT one**, corrected
+   2026-12-22 against which nozzle was printing — the current extruder read 1 while the
+   right-hand nozzle laid down PETG. Bambu's own `DevExtder::to_physical_extruder_id` swaps ids
+   0 and 1 whenever there are two, which is a hint the same reversal bit them.
+
+   The **family** is firmer, because the data does settle it: position 0 answers with a serial
+   and a wear figure, so it is the induction hotend; position 1 answers `sn: "N/A"` with no
+   wear, because a standard H2 nozzle has no electronics to answer with. `type` (`HS00`/`HS01`)
+   is no help — it tracks the bore, not the family. So the induction hotend is on the left and
+   the plain one on the right, and the bay is induction throughout.
+
+   It all lives in `EXTRUDER_SIDES` and `EXTRUDERS` in `printer.js`, which also set the order
+   the two are drawn in. The nozzle row on the progress card names the side from the same
+   constant. The bay draws **only the positions that are occupied**, so it shows five, not a
+   fixed six.
 4. **`ams.tray_now` on a single-slot AMS.** The fallback for printers with no extruder block
    treats it as a global slot number: `unit * 4 + slot` on a four-slot unit, which is confirmed.
    The single-slot unit here reports id 128, and its own id is assumed to be its slot number —

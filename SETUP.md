@@ -155,5 +155,9 @@ label something oddly. All of it is in `web/printer.js`.
   top-level pair tracks extruder 0 on a two-nozzle machine however the toolhead is set, so it
   will happily report an idle nozzle cooling to ambient while the other one prints. Single-nozzle
   printers use the top-level pair, which is correct for them.
+- **Left and right** are not in the printer's data anywhere. `EXTRUDER_SIDES` in
+  `web/printer.js` says position 0 is the left extruder and position 1 the right, which is
+  **this machine, checked by eye**; if your toolhead panel has them the wrong way round, that
+  one-line constant is the only thing to change and the progress card follows it.
 - **The warning labels** are a short table of HMS codes that have been seen and checked against
   the wiki. Anything else shows its code and links out, which is still useful.

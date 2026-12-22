@@ -230,6 +230,7 @@ const out = {
   elapsed: document.getElementById('r-elapsed'),
   layer: document.getElementById('r-layer'),
   nozzle: document.getElementById('r-nozzle'),
+  nozzleLabel: document.getElementById('r-nozzle-label'),
   bed: document.getElementById('r-bed'),
   chamber: document.getElementById('r-chamber'),
 };
@@ -928,6 +929,9 @@ function renderStatus(s) {
   }
   out.layer.textContent = s.layers ? `${s.layer ?? 0} / ${s.layers}` : '—';
   out.nozzle.textContent = temp(s.nozzle);
+  // Two-nozzle machines swap mid-job, and the pair of numbers alone gives no clue which one you
+  // are looking at. Printers with a single nozzle send no side and keep the bare word.
+  out.nozzleLabel.textContent = s.nozzle?.side ? `${s.nozzle.side} nozzle` : 'Nozzle';
   out.bed.textContent = temp(s.bed);
   out.chamber.textContent = s.chamber == null ? '—' : `${Math.round(s.chamber)}°`;
 
