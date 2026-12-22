@@ -111,8 +111,11 @@ label something oddly. All of it is in `web/printer.js`.
   temperature harder may want different numbers; `MIN_RISE`, `MIN_STEADY` and
   `MIN_ABOVE_BASELINE` are the three that matter. Nothing breaks if they are left alone — the
   failure mode is an advisory that is too eager or too quiet, not a broken page.
-- **The HMS wiki link** points at `/en/h2/`. Other models have their own section — change the
-  URL in `#hms()` if yours does.
+- **Warning descriptions** come from Bambu's published list, vendored in
+  `web/hms-codes.json.gz` and refreshed weekly unless `HMS_REFRESH=false`. The list is not
+  model-specific, so it works as-is on any Bambu printer. A code it does not cover shows its
+  number and says so; `OBSERVED` in `hms.js` is where a code this machine raises but Bambu do
+  not document can be given the wording off the printer's own screen.
 - **`PRINTER_MODEL`** in `.env` is only a label; it is not read from the printer, because the
   printer does not say which model it is in any usable way.
 - **The camera's shape** is *not* assumed. The page reads the stream's real dimensions and
@@ -122,9 +125,10 @@ label something oddly. All of it is in `web/printer.js`.
 
 - **The plate picture** comes from a different place depending on how the job was started, and
   both work: a card print's `.3mf` is read off the SD card over FTPS, and a cloud print's is
-  read from the presigned HTTPS URL the printer publishes for it. That second one is **the only
-  request this service makes off your own network** — set `CLOUD_PLATE_FETCH=false` to stop it,
-  and cloud prints then show no picture.
+  read from the presigned HTTPS URL the printer publishes for it. That second one is **one of
+  only two requests this service makes off your own network** — set `CLOUD_PLATE_FETCH=false`
+  to stop it, and cloud prints then show no picture. The other is the weekly warning-code
+  refresh, `HMS_REFRESH=false` to stop that; it sends nothing but a request for a public list.
 
   Two limits on the cloud route, both in the printer's gift rather than fixable here: the URL
   is published **once**, in the job-start message, and lasts about **an hour**. So the picture

@@ -118,8 +118,13 @@ Two things that make that work and are easy to undo by accident:
   temperatures — with time left and the clock time it finishes at. Where the job has somewhere
   to link to, **the name itself is the link** rather than a separate line repeating it.
 - **A fault is said where the job is**, not only in the side panel: an alert line above the
-  progress bar names the warning and links to its wiki page. A paused print whose only clue was
+  progress bar gives the warning **in words**, not as a code. A paused print whose only clue was
   the word "Paused" in grey was exactly the case the page was being opened for.
+- **A warning says what it means, and clicking it says more.** Each one carries its plain-English
+  description, how seriously the printer takes it — fatal, serious or minor, decoded from the
+  code and always spelled out in words rather than left to a colour — and the code itself.
+  Clicking opens a panel with the full description, what that severity means, and where the
+  wording came from. See *What a warning code means*.
 - **The Live pill counts who is watching.** Every open page polls `/api/status` with a random
   id it keeps in `sessionStorage` for that tab, and the server counts the ids seen in the last
   12 seconds. Nothing is kept about anyone — an opaque id and a timestamp, both gone within
@@ -201,7 +206,7 @@ rather than a guess:
 | speed preset | `print.spd_lvl` 1–4 → Silent / Standard / Sport / Ludicrous, with `spd_mag` as the percentage (shown only when it isn't 100) |
 | firmware update waiting | `print.upgrade_state.{ota,ahb,ams,ext}_new_version_number` — all empty means up to date, which is the case here, so **the "update" badge has never been seen populated** |
 | which job this is | `print.job_id` (`subtask_id` / `task_id` carry the same value) — what a start time is pinned to |
-| warnings | `print.hms[]` — `attr` and `code`, two 32-bit words. A light reported as `flashing` is shown as `on`: on or off is all the panel is saying |
+| warnings | `print.hms[]` — `attr` and `code`, two 32-bit words, and **nothing else**: no text, no severity field, no timestamp. Everything the page says about a warning beyond its number comes from Bambu's published code list, not from the printer. See *What a warning code means* |
 | lights | `print.lights_report[]` — `chamber_light`, `chamber_light2`, `work_light` |
 | job link | `print.design_id` with `print_type == "cloud"` |
 
@@ -305,9 +310,11 @@ each fails harmlessly:
 1. **The MakerWorld link.** `https://makerworld.com/en/models/<design_id>` matches the URL shape
    seen in the wild, but makerworld.com answers automated requests with 403, so it could not be
    confirmed from here. A wrong guess is a link that 404s.
-2. **HMS severity.** The code format itself is now confirmed (see below), but how the words
-   map to fatal/serious/common is not, so the page shows the code rather than inventing a
-   seriousness for it.
+2. **The AMS HT's `0300_9600_0003_0001`.** This machine raises it, and Bambu publish nothing
+   for it — the only `0300_9600` code in their whole list is a front door sensor fault, which
+   this is not. The printer's own screen reported it as a chamber temperature condition, so
+   that is what `OBSERVED` in `hms.js` says, marked as seen rather than published. The exact
+   wording off the screen would be better than the paraphrase that is in there now.
 3. **Which hotend is which family, and which side it is on.** Neither is in the data — `type`
    (`HS00`/`HS01`) tracks the bore, not the family, and nothing says left from right. Both were
    confirmed by hand against the printer: **position 1 is the left extruder** and carries a
@@ -320,18 +327,53 @@ each fails harmlessly:
    id 128, and its own id is assumed to be its slot number. Only the four-slot case could be
    tested, so a spool in the HT may not show its "feeding" marker.
 
-**The HMS format is no longer a guess.** On 2026-11-28 the printer raised a real one while the
-AI paused a print: `attr` 201327360, `code` 196616, which formats as
-`HMS_0C00_0300_0003_0008` — exactly the wiki's page for *possible spaghetti defects*, and the
-camera showed genuine spaghetti. So `attr >> 16`, `attr & 0xFFFF`, `code >> 16`,
-`code & 0xFFFF` is right, and the per-code URL is real:
-`wiki.bambulab.com/en/h2/troubleshooting/hmscode/<groups>`, with the H2 having its own section.
+### What a warning code means
 
-`LABELS` in `printer.js#hms()` gives a plain-English name to codes that have actually been seen
-and checked against the wiki — one entry so far. Anything else shows its code and links out; a
-guessed label would be worse than none.
+The printer reports a fault as two 32-bit words and nothing else. Assembled Bambu's way that is
+an HMS code — `0300_9600_0003_0001` — which is an excellent thing to search for and a useless
+thing to read. Anyone standing in front of the machine gets a sentence on its screen; anyone
+reading this page used to get the number.
 
-`print_error` is a **separate namespace** from HMS with its own messages, and is shown as
+**The format is not a guess.** On 2026-11-28 the printer raised one while the AI paused a print:
+`attr` 201327360, `code` 196616, formatting as `HMS_0C00_0300_0003_0008` — exactly the code
+Bambu's list gives for a possible spaghetti failure, and the camera showed genuine spaghetti.
+So `attr >> 16`, `attr & 0xFFFF`, `code >> 16`, `code & 0xFFFF` is right.
+
+**Severity is decoded too**, from the high half of the second word: 1 fatal, 2 serious, 3 minor.
+Across Bambu's entire published list those are the only three values that appear — 670, 1217 and
+134 codes — so there is no fourth level waiting to be mishandled. The page always writes the word
+out; the colour never carries it alone.
+
+**The sentences come from Bambu.** `https://e.bambulab.com/query.php?lang=en` returns every HMS
+code and every print-error code with its text, and it is the same source their own software
+reads. A copy lives in `web/hms-codes.json.gz` — about 2,000 HMS codes and 500 error codes, 33 KB
+gzipped, inflated once at startup. Vendored rather than fetched, so the page can explain a fault
+with no route to the internet, which is the point of a LAN-only viewer.
+
+It is a snapshot, so it goes stale as Bambu document new codes — which is exactly where this
+machine sits, being newer than most of the list. So it also refreshes itself into `DATA_DIR`
+weekly, with the vendored copy as the floor: the newer of the two wins, a failed or truncated
+fetch changes nothing, and `HMS_REFRESH=false` turns it off entirely. Nothing about the printer
+or its owner goes out with the request.
+
+**A code nobody has published a word about says so**, rather than showing a blank label. Where
+this machine has raised one and the printer's own screen explained it, that wording is recorded
+in `OBSERVED` in `hms.js` and shown as *seen on this printer* rather than as Bambu's — a
+different claim, made in a different place.
+
+#### Why the wiki links went
+
+The page used to link each code to `wiki.bambulab.com/en/h2/troubleshooting/hmscode/<code>`.
+**That 404s for every code there is.** Only the `/en/x1/` path serves HMS pages at all — `/en/h2`,
+`/en/h2d`, `/en/h2c`, `/en/h2-series`, `/en/p1` and `/en/a1` are all 404, tested against a code
+known to have a page.
+
+And fixing the path would not have fixed it. Of five codes that Bambu's own list documents, four
+have no wiki page on the working path either. A deep link that is usually wrong is worse than no
+link, so the description is shown in the page and the only link left is a **wiki search**, which
+at least always lands somewhere.
+
+`print_error` is a **separate namespace** from HMS with its own published list, and is shown as
 grouped hex (`0300_8003`, the AI monitor's spaghetti alert) rather than as a bare 50364419. It
 clears when the print is resumed; the HMS warning persists until acknowledged.
 
@@ -370,6 +412,8 @@ clears when the print is resumed; the HMS warning persists until acknowledged.
 | `web/odometer.js` | total print time, banked per hotend serial in `/srv/printdata/odometer.json` |
 | `web/spools.js` | what was last in each AMS slot, in `/srv/printdata/spools.json` — so a slot the printer cannot read still says what is in it |
 | `web/humidity.js` | the rising-humidity test, read off the sensor log |
+| `web/hms.js` | what a warning code means, and the weekly refresh of the list |
+| `web/hms-codes.json.gz` | Bambu's published HMS and print-error descriptions, vendored |
 | `web/mqtt.js` | the minimal MQTT 3.1.1 client |
 | `web/public/` | `index.html`, `style.css`, `app.js`, `icon.svg` |
 | `web/public/vendor/hls.js` | hls.js 1.5.20 (light build), vendored — the CSP forbids a CDN |
@@ -505,9 +549,12 @@ lives in internal storage (`print.gcode_file` is `/data/Metadata/plate_1.gcode`)
 cannot reach it. But the printer publishes a presigned HTTPS URL to that same file in
 `print.url`, so the cloud route reads it from there.
 
-**That fetch is the only request this service makes off your own network.** Everything else —
-camera, MQTT, FTPS — is the LAN. `CLOUD_PLATE_FETCH=false` turns it off. Three rules follow
-from the URL being a credential in a query string, all enforced in `httpzip.js`:
+**That fetch is one of only two requests this service makes off your own network.** The other
+is the weekly refresh of the warning-code list (see *What a warning code means*), which sends
+nothing about the printer or its owner and can be turned off with `HMS_REFRESH=false`.
+Everything else — camera, MQTT, FTPS — is the LAN. `CLOUD_PLATE_FETCH=false` turns this one
+off. Three rules follow from the URL being a credential in a query string, all enforced in
+`httpzip.js`:
 
 - it is **never logged**, and never reaches the browser — it is read through `printer.cloudModel()`
   and deliberately kept out of `status()`, which is what `/api/status` serves;

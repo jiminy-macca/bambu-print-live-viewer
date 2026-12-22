@@ -378,19 +378,74 @@ video {
 
 /* HMS warnings. Nothing wrong is the normal case, so it reads quietly. */
 .hms-ok { color: var(--muted); }
+/* A warning is a button, not a link: what it means is in this page, not on a wiki that mostly
+   does not have a page for the code in question. */
 .hms-item {
-  display: block;
+  display: grid;
+  gap: 0.15rem;
+  width: 100%;
+  text-align: left;
   border: 1px solid #5b4410;
   background: #2a1f06;
   color: var(--text);
   border-radius: 7px;
-  padding: 0.3rem 0.5rem;
-  font-variant-numeric: tabular-nums;
-  text-decoration: none;
+  padding: 0.35rem 0.5rem;
+  font: inherit;
+  font-size: 0.82rem;
+  cursor: pointer;
 }
 .hms-item + .hms-item { margin-top: 0.3rem; }
-.hms-item:hover { border-color: var(--accent); }
-.hms-item code { font-size: 0.82rem; }
+.hms-item:hover, .hms-item:focus-visible { border-color: var(--accent); }
+/* The gist is one sentence, but nothing guarantees a short one — clamped so a wordy code
+   cannot push the rest of the panel off the screen. The panel has the whole thing. */
+.hms-item strong {
+  font-size: 0.84rem; font-weight: 700;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.hms-foot {
+  display: flex; align-items: baseline; gap: 0.4rem;
+  color: var(--muted); font-size: 0.74rem; font-variant-numeric: tabular-nums;
+}
+.hms-sev { font-weight: 700; }
+/* The seriousness carries a colour, but never on its own — the word is always beside it. */
+.hms-item[data-severity='fatal'] { border-color: #6d2020; background: #250c0c; }
+.hms-item[data-severity='fatal'] .hms-sev { color: var(--bad); }
+.hms-item[data-severity='serious'] .hms-sev { color: var(--accent); }
+.hms-item[data-severity='minor'] { border-color: var(--border); background: var(--panel-2); }
+
+/* The code in the alert line over the camera: opens the same panel. */
+.alert-code {
+  border: 0; background: none; padding: 0;
+  color: inherit; font: inherit; font-variant-numeric: tabular-nums;
+  text-decoration: underline dotted; text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+/* The panel itself. Narrower than the others — it is a paragraph and a short list, and a wide
+   measure would make the one sentence that matters harder to read, not easier. */
+dialog#warning {
+  width: min(32rem, calc(100vw - 2rem));
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--text);
+  padding: 0;
+  overflow: hidden;
+}
+dialog#warning::backdrop { background: rgb(0 0 0 / 0.6); }
+dialog#warning[open] { display: flex; flex-direction: column; }
+#warning-body { padding: 0.9rem 1rem 1rem; display: grid; gap: 0.7rem; }
+.warn-text { margin: 0; font-size: 1rem; line-height: 1.45; }
+.warn-note { margin: 0; color: var(--muted); font-size: 0.84rem; line-height: 1.5; }
+.warn-facts {
+  margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 0.2rem 0.75rem;
+  font-size: 0.84rem;
+  padding-top: 0.6rem; border-top: 1px solid var(--border);
+}
+.warn-facts dt { color: var(--muted); }
+.warn-facts dd { margin: 0; font-variant-numeric: tabular-nums; }
+.warn-link { color: var(--accent); font-size: 0.84rem; }
 
 .lights { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 0.1rem; }
 .lights li { display: flex; justify-content: space-between; gap: 0.5rem; }

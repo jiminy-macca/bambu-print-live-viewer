@@ -296,6 +296,9 @@ const amsUnits = document.getElementById('ams-units');
 const hmsList = document.getElementById('hms-list');
 const hmsHeading = document.getElementById('hms-heading');
 const noticeList = document.getElementById('notice-list');
+const warningDialog = document.getElementById('warning');
+const warningBody = document.getElementById('warning-body');
+const warningClose = document.getElementById('warning-close');
 const lightsBlock = document.getElementById('lights-block');
 const lightsList = document.getElementById('lights-list');
 const captionModel = document.getElementById('caption-model');
@@ -631,6 +634,29 @@ function renderNotices(list) {
   }
 }
 
+// How seriously the printer is taking it, and what that means for the person reading. Bambu's
+// own three levels, with the sentence each one is shorthand for.
+const SEVERITY = {
+  fatal: { word: 'Fatal', means: 'The printer treats this as fatal. It will usually stop, and it needs attention before it can carry on.' },
+  serious: { word: 'Serious', means: 'Something is wrong. The printer can often keep going, but this is worth looking at rather than clearing.' },
+  minor: { word: 'Minor', means: 'The printer is telling you about something it noticed. It normally carries on regardless.' },
+};
+
+// The first line of a warning: what it means if anyone has said, the code if nobody has.
+const warningTitle = (h) => h.text || `Undocumented warning ${h.code.replace(/^HMS_/, '')}`;
+
+// Bambu's descriptions run to a couple of sentences — what happened, then what to do about it,
+// up to 334 characters of it. All of that belongs in the panel; in a side panel barely wider
+// than a phone it would be a wall. The first sentence is reliably the what, so the list gets
+// that and the panel gets the lot.
+function gist(text) {
+  const first = text.match(/^.*?[.!?](?=\s|$)/);
+  return first ? first[0] : text;
+}
+
+// Warnings open a panel rather than a link. The link used to go to Bambu's wiki, where the
+// page for a given code usually does not exist — so the explanation now lives here, where it
+// can be guaranteed to be the one belonging to the code on screen.
 function renderHms(list, notices) {
   hmsList.replaceChildren();
   // Nothing wrong is the normal case and says all it needs to in one quiet line; the heading
@@ -643,14 +669,57 @@ function renderHms(list, notices) {
     return;
   }
   for (const h of list) {
-    const a = el('a', 'hms-item');
-    a.href = h.url;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    if (h.label) a.append(el('strong', null, h.label));
-    a.append(el('code', null, h.code));
-    hmsList.append(a);
+    const button = el('button', 'hms-item');
+    button.type = 'button';
+    if (h.severity) button.dataset.severity = h.severity;
+    button.append(el('strong', null, gist(warningTitle(h))));
+    const foot = el('span', 'hms-foot');
+    if (h.severity) foot.append(el('span', 'hms-sev', SEVERITY[h.severity].word));
+    foot.append(el('code', null, h.code));
+    button.append(foot);
+    button.title = 'What this means';
+    button.addEventListener('click', () => showWarning(h));
+    hmsList.append(button);
   }
+}
+
+// Everything known about one warning, in a panel: what it means, how seriously the printer
+// takes it, where the words came from, and the code itself for anyone who wants to search.
+function showWarning(h) {
+  warningBody.replaceChildren();
+
+  warningBody.append(el('p', 'warn-text', warningTitle(h)));
+
+  if (!h.text) {
+    warningBody.append(el('p', 'warn-note',
+      'Bambu publish no description for this code, and it is not one this printer has been seen'
+      + ' raising before. The printer\u2019s own screen will have a sentence for it \u2014 that is'
+      + ' the place to look.'));
+  }
+
+  const facts = el('dl', 'warn-facts');
+  const add = (term, value) => {
+    facts.append(el('dt', null, term));
+    facts.append(el('dd', null, value));
+  };
+  add('Code', h.code);
+  if (h.severity) add('Severity', SEVERITY[h.severity].word);
+  add('Source', h.source === 'bambu' ? 'Bambu\u2019s published code list'
+    : h.source === 'observed' ? 'Seen on this printer \u2014 recorded here, not published by Bambu'
+      : 'Nothing published, nothing recorded');
+  warningBody.append(facts);
+
+  if (h.severity) warningBody.append(el('p', 'warn-note', SEVERITY[h.severity].means));
+
+  // A search rather than a deep link: Bambu's wiki has a page for only a minority of codes,
+  // and a link that usually 404s is worse than one that always lands somewhere.
+  const a = el('a', 'warn-link', 'Search Bambu\u2019s wiki for this code');
+  a.href = `https://wiki.bambulab.com/en/search?q=${encodeURIComponent(h.code.replace(/^HMS_/, ''))}`;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  warningBody.append(a);
+
+  warningDialog.showModal();
 }
 
 function renderLights(list) {
@@ -770,16 +839,21 @@ function renderStatus(s) {
   alertLine.hidden = !warning && !s.errorCode;
   if (!alertLine.hidden) {
     alertLine.replaceChildren();
-    const text = warning?.label || (s.state === 'PAUSE' ? 'The printer has stopped and is reporting a fault' : 'The printer is reporting a fault');
+    // What it actually says, in preference to the fact that it said something. The warning's
+    // own words first, then the separate print_error list, and only then the generic line —
+    // which now means "a code nobody has published a word about" rather than "we never look".
+    const text = warning?.text || s.errorText
+      || (s.state === 'PAUSE' ? 'The printer has stopped and is reporting a fault' : 'The printer is reporting a fault');
     alertLine.append(el('strong', null, text));
     const codes = [warning?.code, s.errorCode && `error ${s.errorCode}`].filter(Boolean).join(' · ');
     if (codes) {
-      if (warning?.url) {
-        const a = el('a', null, codes);
-        a.href = warning.url;
-        a.target = '_blank';
-        a.rel = 'noopener noreferrer';
-        alertLine.append(a);
+      if (warning) {
+        // Opens the same panel as the side-panel entry rather than leaving the page.
+        const button = el('button', 'alert-code', codes);
+        button.type = 'button';
+        button.title = 'What this means';
+        button.addEventListener('click', () => showWarning(warning));
+        alertLine.append(button);
       } else {
         alertLine.append(el('span', null, codes));
       }
@@ -1603,4 +1677,9 @@ sensorsBtn.addEventListener('click', openSensors);
 sensorsClose.addEventListener('click', () => sensorsDialog.close());
 sensorsDialog.addEventListener('click', (e) => {
   if (e.target === sensorsDialog) sensorsDialog.close();
+});
+
+warningClose.addEventListener('click', () => warningDialog.close());
+warningDialog.addEventListener('click', (e) => {
+  if (e.target === warningDialog) warningDialog.close();
 });

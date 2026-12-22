@@ -19,8 +19,9 @@ import { Trends } from './trends.js';
 import { Odometer } from './odometer.js';
 import { Spools } from './spools.js';
 import { HumidityWatch } from './humidity.js';
+import { HmsCodes } from './hms.js';
 
-export const VERSION = '0.19';
+export const VERSION = '0.20';
 
 const PORT = Number(process.env.PORT || 3400);
 // Where mediamtx serves HLS, and the path name inside it.
@@ -88,6 +89,21 @@ const humidity = new HumidityWatch({ trends });
 // the chart legend that names it cannot disagree.
 const amsForPage = (status) => spools.recall(status.ams);
 
+// What the printer's fault codes mean, in words. Vendored from Bambu's published list and
+// optionally refreshed; see hms.js.
+const hmsCodes = new HmsCodes({
+  dataDir: process.env.DATA_DIR,
+  refresh: process.env.HMS_REFRESH !== 'false',
+});
+
+// A warning the page can actually read: the code as before, with the sentence joined on and a
+// note of where that sentence came from. A code nobody has published a word about keeps its
+// number and says so, which is the honest version of the label that used to be blank.
+const warningsForPage = (status) => (status.hms || []).map((h) => ({
+  ...h,
+  ...hmsCodes.describe(h.ecode),
+}));
+
 setInterval(() => {
   const status = printer.status();
   jobs.observe(status);
@@ -107,6 +123,7 @@ setInterval(() => {
   // memory must not be written back as though it had been read again.
   spools.observe(status).catch(() => { /* nor the spool memory */ });
   humidity.refresh(status).catch(() => { /* nor the humidity watch */ });
+  hmsCodes.maybeRefresh().catch(() => { /* nor a stale code table */ });
 }, 2000).unref?.();
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
@@ -476,6 +493,9 @@ const server = http.createServer((req, res) => {
     return send(res, 200, {
       ...status,
       ams: amsForPage(status),
+      hms: warningsForPage(status),
+      // print_error has its own namespace and its own published list.
+      errorText: hmsCodes.describeError(status.errorCode?.replace('_', '')),
       requireJob: REQUIRE_JOB,
       started: jobs.current(),
       odometer: odometer.read(status),

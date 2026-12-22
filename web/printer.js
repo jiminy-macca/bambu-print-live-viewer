@@ -9,6 +9,7 @@
 // Anything missing comes back as null rather than a guess, and the page leaves it out.
 
 import { MqttClient } from './mqtt.js';
+import { severityOf } from './hms.js';
 
 // gcode_state values that mean there is a job on the bed. PREPARE covers heating and the start
 // sequence; PAUSE is still a job, just a stopped one. IDLE, FINISH and FAILED are not.
@@ -511,20 +512,17 @@ export class Printer {
   // attr's high word, attr's low word, code's high word, code's low word.
   //
   // Confirmed against a live one on 2026-11-28 — the printer reported attr 201327360 /
-  // code 196616 while the AI paused a print, which comes out as 0C00_0300_0003_0008, and
-  // that is exactly the wiki's page for "possible spaghetti defects". The per-code URL is
-  // real too, and the H2 has its own section of the wiki.
+  // code 196616 while the AI paused a print, which comes out as 0C00_0300_0003_0008, exactly
+  // the code Bambu's own list gives for a possible spaghetti failure.
   //
-  // Severity is still NOT decoded: nothing has confirmed how the words map to
-  // fatal/serious/common, so the page shows the code rather than inventing a seriousness.
+  // Severity IS decoded now: the high half of the second word. Across Bambu's whole published
+  // list it only ever takes three values — 1 fatal (670 codes), 2 serious (1217) and 3 minor
+  // (134) — so there is no fourth level waiting to be mishandled. See hms.js.
   //
-  // Only codes actually seen and checked against the wiki get a plain-English label; anything
-  // else shows its code and links out. One entry is not much of a table, but it is the warning
-  // this printer raises most, and a guessed label would be worse than none.
+  // What a code MEANS is not decided here. This builds the code and reads the seriousness off
+  // it; the sentence comes from Bambu's published list, which the server joins on afterwards —
+  // it is 2,000 entries loaded from a file, which is no business of a status builder.
   #hms() {
-    const LABELS = {
-      HMS_0C00_0300_0003_0008: 'Possible spaghetti defects',
-    };
     const list = this.#raw.hms;
     if (!Array.isArray(list)) return [];
     const hex = (n) => (n >>> 0).toString(16).toUpperCase().padStart(4, '0');
@@ -534,16 +532,17 @@ export class Printer {
         const attr = Number(h.attr) >>> 0;
         const code = Number(h.code) >>> 0;
         const groups = [hex(attr >>> 16), hex(attr & 0xffff), hex(code >>> 16), hex(code & 0xffff)];
-        const id = `HMS_${groups.join('_')}`;
         return {
-          code: id,
-          label: LABELS[id] || null,
-          url: `https://wiki.bambulab.com/en/h2/troubleshooting/hmscode/${groups.join('_')}`,
+          // What people search for, and what the printer's own screen shows.
+          code: `HMS_${groups.join('_')}`,
+          // The same thing without separators, which is how the published list keys it.
+          ecode: groups.join(''),
+          severity: severityOf(code),
         };
       });
   }
 
-  // print_error is a separate namespace from HMS and carries its own message on the wiki;
+  // print_error is a separate namespace from HMS, with its own published list of sentences;
   // 0x03008003, for instance, is the AI monitor's spaghetti alert. Shown as the grouped hex
   // people search for rather than as a bare 50364419.
   #errorCode() {
