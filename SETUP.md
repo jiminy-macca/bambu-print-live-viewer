@@ -115,7 +115,9 @@ label something oddly. All of it is in `web/printer.js`.
   `web/hms-codes.json.gz` and refreshed weekly unless `HMS_REFRESH=false`. The list is not
   model-specific, so it works as-is on any Bambu printer. A code it does not cover shows its
   number and says so; `OBSERVED` in `hms.js` is where a code this machine raises but Bambu do
-  not document can be given the wording off the printer's own screen.
+  not document can be given the wording off the printer's own screen. Two are in there already,
+  both H2C chamber-and-door advisories. **Transcribe, never infer** — the module numbers on
+  those two point at the opposite subsystem to the one they turned out to mean.
 - **`PRINTER_MODEL`** in `.env` is only a label; it is not read from the printer, because the
   printer does not say which model it is in any usable way.
 - **The camera's shape** is *not* assumed. The page reads the stream's real dimensions and

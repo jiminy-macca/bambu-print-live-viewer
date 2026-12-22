@@ -39,15 +39,21 @@ const MAX_DOWNLOAD = 4 * 1024 * 1024;
 // Codes this machine has shown that Bambu do not publish a word about. The H2C is newer than
 // the list, and a code missing from it is not a code the printer will not raise.
 //
-// These come from the printer's own screen, which always has a sentence even when the list does
-// not, so they are marked as observed rather than published — a different claim, made in a
-// different place, and the page says which it is showing.
+// These are transcribed from the printer's own screen, which always has a sentence even when
+// the published list does not. They are marked as read off the machine rather than published —
+// a different claim, made in a different place, and the page says which one it is showing.
+//
+// Both of these also make the case for never guessing a code's meaning from its neighbours.
+// 9600 is the only module in Bambu's entire list with a published front-door code, and 9600
+// here is the chamber one; the door is A700, which appears nowhere in the list at all. Reading
+// the module across would have got both of them exactly the wrong way round.
 const OBSERVED = {
-  // Seen on this H2C on 2026-12-22, mid-print, chamber at 39°C, while the published list has
-  // nothing for 0300_9600 beyond a front door sensor fault. Reported on the printer's own
-  // screen as a chamber temperature warning. Worth replacing with the screen's exact wording.
-  '0300960000030001': 'Chamber temperature warning. Reported by the printer as a chamber '
-    + 'temperature condition; Bambu publish no description for this code.',
+  // Both read off this H2C's screen on 2026-12-22, mid-print, chamber at 40°C.
+  '0300960000030001': 'The chamber temperature is high or air filtration is enabled. The system '
+    + 'has automatically increased exhaust fan speed and noise may rise. If filtration is not '
+    + 'enabled, open the front door/top cover or lower the ambient temperature.',
+  '0300A70000030001': 'Front door open. Please stay safe while printing. Adjust door behavior '
+    + 'in Settings > Print Options.',
 };
 
 // The low half of the second word. 1, 2 and 3 are all that appear across the whole list — 670,

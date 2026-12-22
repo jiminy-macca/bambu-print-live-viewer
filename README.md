@@ -310,11 +310,15 @@ each fails harmlessly:
 1. **The MakerWorld link.** `https://makerworld.com/en/models/<design_id>` matches the URL shape
    seen in the wild, but makerworld.com answers automated requests with 403, so it could not be
    confirmed from here. A wrong guess is a link that 404s.
-2. **The AMS HT's `0300_9600_0003_0001`.** This machine raises it, and Bambu publish nothing
-   for it — the only `0300_9600` code in their whole list is a front door sensor fault, which
-   this is not. The printer's own screen reported it as a chamber temperature condition, so
-   that is what `OBSERVED` in `hms.js` says, marked as seen rather than published. The exact
-   wording off the screen would be better than the paraphrase that is in there now.
+2. **Two codes this H2C raises that Bambu document nowhere.** `0300_9600_0003_0001` is the
+   chamber running hot or filtration being on, and `0300_A700_0003_0001` is the front door
+   being open. Both wordings are transcribed from the printer's own screen into `OBSERVED` in
+   `hms.js` and shown as read off the machine rather than as Bambu's.
+
+   They are also the standing argument against guessing a code from its neighbours. `9600` is
+   the only module in Bambu's entire list carrying a published **front door** code — and `9600`
+   here is the **chamber** one. The door is `A700`, which does not appear anywhere in the list
+   at all. Reading the module across would have got both of them exactly the wrong way round.
 3. **Which hotend is which family, and which side it is on.** Neither is in the data — `type`
    (`HS00`/`HS01`) tracks the bore, not the family, and nothing says left from right. Both were
    confirmed by hand against the printer: **position 1 is the left extruder** and carries a
@@ -358,8 +362,15 @@ or its owner goes out with the request.
 
 **A code nobody has published a word about says so**, rather than showing a blank label. Where
 this machine has raised one and the printer's own screen explained it, that wording is recorded
-in `OBSERVED` in `hms.js` and shown as *seen on this printer* rather than as Bambu's — a
-different claim, made in a different place.
+in `OBSERVED` in `hms.js` and shown as *read off this printer's own screen* rather than as
+Bambu's — a different claim, made in a different place.
+
+**Where each form of the text goes.** The alert line over the picture and the row in the side
+panel both get the **first sentence only** — "Front door open." is the whole news, and the
+paragraph about which settings menu the door behaviour lives in is not. Clicking either one
+opens a panel with the full description, the code, the severity and what that severity means in
+practice, and where the wording came from. Bambu's descriptions run to 334 characters; the side
+panel is narrower than a phone, and the row is clamped to three lines on top of that.
 
 #### Why the wiki links went
 
@@ -369,9 +380,16 @@ The page used to link each code to `wiki.bambulab.com/en/h2/troubleshooting/hmsc
 known to have a page.
 
 And fixing the path would not have fixed it. Of five codes that Bambu's own list documents, four
-have no wiki page on the working path either. A deep link that is usually wrong is worse than no
-link, so the description is shown in the page and the only link left is a **wiki search**, which
-at least always lands somewhere.
+have no wiki page on the working path either.
+
+There is no URL to build in any case. Bambu's per-code pages live at
+`/en/hmscode/<code>-<slug>` — `0300800B-cutter-is-stuck` is the one example their error-code
+index links — and the slug is a human-written title that cannot be derived from the code. A bare
+`/en/hmscode/0300800B` is a 404; so is `/en/hms/<code>` in every separator style.
+
+So the description is shown in the page, and the only link left is a **wiki search**, in the
+form Bambu's own wiki asks for: the code hyphenated every four characters. It always lands
+somewhere, which is more than the old link managed.
 
 `print_error` is a **separate namespace** from HMS with its own published list, and is shown as
 grouped hex (`0300_8003`, the AI monitor's spaghetti alert) rather than as a bare 50364419. It

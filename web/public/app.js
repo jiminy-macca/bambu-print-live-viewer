@@ -705,16 +705,19 @@ function showWarning(h) {
   add('Code', h.code);
   if (h.severity) add('Severity', SEVERITY[h.severity].word);
   add('Source', h.source === 'bambu' ? 'Bambu\u2019s published code list'
-    : h.source === 'observed' ? 'Seen on this printer \u2014 recorded here, not published by Bambu'
+    : h.source === 'observed' ? 'Read off this printer\u2019s own screen \u2014 Bambu publish nothing for this code'
       : 'Nothing published, nothing recorded');
   warningBody.append(facts);
 
   if (h.severity) warningBody.append(el('p', 'warn-note', SEVERITY[h.severity].means));
 
-  // A search rather than a deep link: Bambu's wiki has a page for only a minority of codes,
-  // and a link that usually 404s is worse than one that always lands somewhere.
-  const a = el('a', 'warn-link', 'Search Bambu\u2019s wiki for this code');
-  a.href = `https://wiki.bambulab.com/en/search?q=${encodeURIComponent(h.code.replace(/^HMS_/, ''))}`;
+  // A search rather than a deep link. Bambu's per-code pages live at /en/hmscode/<code>-<slug>,
+  // and the slug is a human-written title that cannot be derived from the code — so there is no
+  // URL to build. Their own wiki tells you to search the code with a hyphen every four
+  // characters, so that is exactly what this does.
+  const a = el('a', 'warn-link', 'Look this code up on Bambu\u2019s wiki');
+  const hyphenated = h.code.replace(/^HMS_/, '').replace(/_/g, '-');
+  a.href = `https://wiki.bambulab.com/en/search?q=${encodeURIComponent(hyphenated)}`;
   a.target = '_blank';
   a.rel = 'noopener noreferrer';
   warningBody.append(a);
@@ -839,11 +842,14 @@ function renderStatus(s) {
   alertLine.hidden = !warning && !s.errorCode;
   if (!alertLine.hidden) {
     alertLine.replaceChildren();
-    // What it actually says, in preference to the fact that it said something. The warning's
-    // own words first, then the separate print_error list, and only then the generic line —
-    // which now means "a code nobody has published a word about" rather than "we never look".
-    const text = warning?.text || s.errorText
-      || (s.state === 'PAUSE' ? 'The printer has stopped and is reporting a fault' : 'The printer is reporting a fault');
+    // What it actually says, in preference to the fact that it said something — but the short
+    // form of it. "Front door open." is the whole news; the paragraph about where the setting
+    // lives belongs in the panel, not across the top of the picture. The warning's own words
+    // first, then the separate print_error list, and only then the generic line, which now
+    // means "a code nobody has published a word about" rather than "we never look".
+    const text = warning?.text ? gist(warning.text)
+      : s.errorText ? gist(s.errorText)
+        : (s.state === 'PAUSE' ? 'The printer has stopped and is reporting a fault' : 'The printer is reporting a fault');
     alertLine.append(el('strong', null, text));
     const codes = [warning?.code, s.errorCode && `error ${s.errorCode}`].filter(Boolean).join(' · ');
     if (codes) {
