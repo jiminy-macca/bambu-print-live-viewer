@@ -43,6 +43,27 @@
 // therefore charged once for the fall to 22, not once per dip. The level on display is still
 // the latest reading, because that is what the printer currently believes.
 //
+// A floor on its own is not enough, because the AMS also reports a flat **0 while it is
+// re-reading a tag** — which it does to every slot in a unit when any one of them is
+// disturbed. Watched live: a spool read 97, then 0, then 92 twenty seconds later. Taken at
+// face value that is 970 g off a 1 kg spool.
+//
+// Rate is no defence against it. Those three readings spanned twenty HOURS of the 97 standing
+// still, so by any "could it physically have gone" test the fall had all the time it needed.
+// What actually marks the 0 out is that it **does not persist**: it is gone by the next
+// reading, where a real level stays put until the next one is printed away.
+//
+// So a large fall has to be confirmed. The first sighting is held as pending, and only once a
+// later reading CONFIRM_AFTER on still agrees with it does it move the floor and get charged.
+// A fall of MIN_DROP or less skips that and is taken at once, since ordinary printing arrives
+// a point at a time and waiting on each would make the page lag the machine for no benefit.
+// An unconfirmed fall is not shown either — the page would otherwise flash 0% at the moment
+// the AMS is least sure of itself.
+//
+// Until a spool has had any consumption recorded, its floor follows the reading UP as well as
+// down. A spool whose very first reading is one of those re-reading zeroes would otherwise
+// have a floor of 0 forever, and never record using anything again.
+//
 // What this does NOT do is charge a spool for filament used while it was out of the machine.
 // A spool that leaves at 40% and comes back at 25% has the difference recorded against the
 // floor as if it had happened here, because there is no way to tell from this end whether it
@@ -83,6 +104,16 @@ const MAX_POINTS = 400;
 // Spools are kept far longer than the sensor log: the whole point is the ones NOT in the AMS.
 const KEEP_FOR = 2 * 365 * 86_400_000;
 const MAX_SPOOLS = 300;
+// A fall of this many points or fewer is taken at once: that is what ordinary printing looks
+// like, and holding it back would only make the page lag the machine.
+const MIN_DROP = 3;
+// A bigger fall has to still be there this much later before it counts. The re-reading zero
+// was gone within twenty seconds; a level that is real does not go anywhere.
+const CONFIRM_AFTER = 60_000;
+// How far a confirming reading may sit from the one it confirms. The gauge dithers by a couple
+// of points on the AMS HT, and two readings either side of the truth still agree that the
+// truth is down there.
+const CONFIRM_TOL = 3;
 
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 
@@ -94,9 +125,13 @@ export class Stock {
   #wroteAt = 0;
   #writing = null;
   #seq = 0;
+  #now;
 
-  constructor({ dataDir }) {
+  // `now` exists so the time-dependent part of this file — whether a drop could physically
+  // have happened yet — can be tested without waiting out the clock.
+  constructor({ dataDir, now }) {
     this.#file = path.join(dataDir || './data', 'stock.json');
+    this.#now = typeof now === 'function' ? now : () => Date.now();
     this.#load();
   }
 
@@ -106,7 +141,7 @@ export class Stock {
       try {
         const raw = JSON.parse(await fsp.readFile(this.#file, 'utf8'));
         if (raw?.v !== 1 || !raw.spools) return;
-        const cutoff = Date.now() - KEEP_FOR;
+        const cutoff = this.#now() - KEEP_FOR;
         for (const [key, s] of Object.entries(raw.spools)) {
           const lastSeen = Number(s?.lastSeen);
           if (!Number.isFinite(lastSeen) || lastSeen < cutoff) continue;
@@ -124,6 +159,7 @@ export class Stock {
             weight: Number.isFinite(Number(s.weight)) ? Number(s.weight) : null,
             remain: Number.isFinite(Number(s.remain)) ? Number(s.remain) : null,
             floor: Number.isFinite(Number(s.floor)) ? Number(s.floor) : null,
+            pending: null,
             used: Number.isFinite(Number(s.used)) ? Number(s.used) : 0,
             slot: typeof s.slot === 'string' ? s.slot : null,
             firstSeen: Number(s.firstSeen) || lastSeen,
@@ -191,7 +227,7 @@ export class Stock {
     if (!status?.online || !Array.isArray(status.ams)) return;
     await this.#load();
 
-    const now = Date.now();
+    const now = this.#now();
     const claimed = new Set();
     const present = new Set();
 
@@ -224,6 +260,7 @@ export class Stock {
             weight: tray.weight || null,
             remain,
             floor: remain,
+            pending: null,
             used: 0,
             slot: slotKey,
             firstSeen: now,
@@ -234,22 +271,43 @@ export class Stock {
           this.#spools.set(key, spool);
           this.#dirty = true;
         } else {
-          // Only a new low is filament that went through the nozzle. Anything above the floor
-          // is the gauge wandering, and costs nothing.
+          // Only a new low is filament that went through the nozzle, and only if the clock
+          // says it could have gone. Anything above the floor is the gauge wandering, and
+          // costs nothing — except while nothing has been used yet, when a higher reading is
+          // taken as the truth about a spool that was first read mid-scan.
+          let believable = remain != null;
           if (remain != null) {
+            const charge = (to) => {
+              const grams = ((spool.floor - to) / 100) * (spool.weight || tray.weight || 1000);
+              spool.used += grams;
+              spool.floor = to;
+              spool.pending = null;
+              this.#dirty = true;
+            };
             if (spool.floor == null) {
               spool.floor = remain;
-            } else if (remain < spool.floor) {
-              const grams = ((spool.floor - remain) / 100) * (spool.weight || tray.weight || 1000);
-              spool.used += grams;
-              spool.floor = remain;
-              this.#dirty = true;
+            } else if (remain >= spool.floor) {
+              spool.pending = null;
+              if (spool.used === 0 && remain > spool.floor) spool.floor = remain;
+            } else if (spool.floor - remain <= MIN_DROP) {
+              charge(remain);
+            } else {
+              const held = spool.pending;
+              const agrees = held && Math.abs(held.remain - remain) <= CONFIRM_TOL;
+              if (agrees && now - held.at >= CONFIRM_AFTER) {
+                charge(remain);
+              } else {
+                // Either the first sighting of this fall, or one that disagrees with the last
+                // sighting — which is what the re-reading zero does. Held, not believed.
+                if (!agrees) spool.pending = { remain, at: now };
+                believable = false;
+              }
             }
           }
           const moved = spool.slot !== slotKey;
-          const stepped = remain != null && spool.remain !== remain;
+          const stepped = believable && spool.remain !== remain;
           if (moved || stepped) {
-            spool.points.push([now, remain, slotKey]);
+            spool.points.push([now, believable ? remain : spool.remain, slotKey]);
             if (spool.points.length > MAX_POINTS) spool.points.splice(0, spool.points.length - MAX_POINTS);
             this.#dirty = true;
           }
@@ -263,7 +321,7 @@ export class Stock {
           spool.weight = tray.weight || spool.weight;
           spool.tag = spool.tag || tray.tag || null;
           spool.uuid = spool.uuid || tray.uuid || null;
-          if (remain != null) spool.remain = remain;
+          if (believable) spool.remain = remain;
           spool.slot = slotKey;
           spool.lastSeen = now;
           // Back in the machine, so it was not gone after all. A reading always beats a tidy-up.
@@ -294,7 +352,7 @@ export class Stock {
   }
 
   async #save() {
-    const cutoff = Date.now() - KEEP_FOR;
+    const cutoff = this.#now() - KEEP_FOR;
     const all = [...this.#spools.values()]
       .filter((s) => {
         if (s.lastSeen >= cutoff) return true;
@@ -332,11 +390,11 @@ export class Stock {
     await this.#load();
     const spool = this.#spools.get(key);
     if (!spool) return false;
-    const want = removed ? (spool.removed || Date.now()) : null;
+    const want = removed ? (spool.removed || this.#now()) : null;
     if (spool.removed === want) return true;
     spool.removed = want;
     this.#dirty = false;
-    this.#wroteAt = Date.now();
+    this.#wroteAt = this.#now();
     await this.#save();
     return true;
   }

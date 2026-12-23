@@ -395,6 +395,30 @@ What this deliberately does not do is tell where the filament went. A spool that
 and comes back at 25% has the difference booked here, because from this end there is no way to
 know whether it was used in this printer or another one.
 
+**A floor alone is not enough.** The AMS also reports a flat `0` while it is re-reading a tag,
+which it does to every slot in a unit when any one of them is disturbed. Caught in the live
+ledger the day after this shipped:
+
+| When | `remain` |
+|---|---|
+| 22 Dec 21:13 | 97 |
+| 23 Dec 17:49:29 | **0** |
+| 23 Dec 17:49:49 | 92 |
+
+Twenty seconds apart. Taken at face value that is 970 g off a 1 kg spool, and it was — the
+total read 1010 g used when about 100 g had been printed.
+
+Rate is no defence: the 97 had been standing still for twenty hours, so by any "could it
+physically have gone" test the fall had all the time it needed. What marks the zero out is that
+it **does not persist**. So a fall of more than a few points is held as pending and only
+charged once a later reading still agrees with it a minute on; a fall of `MIN_DROP` or less is
+taken at once, because that is what ordinary printing looks like. An unconfirmed fall is not
+displayed either, or the page would flash 0% at the moment the AMS is least sure of itself.
+
+A spool's first reading can be one of those zeroes too, which would leave its floor at 0 and
+stop it ever recording anything again. So until a spool has had any consumption charged, its
+floor follows the reading up as well as down.
+
 ### Four things in here that are not verified
 
 Everything else on the page was read off the printer and checked. These three could not be, and
