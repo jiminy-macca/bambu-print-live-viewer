@@ -22,7 +22,7 @@ import { HumidityWatch } from './humidity.js';
 import { Stock } from './stock.js';
 import { HmsCodes } from './hms.js';
 
-export const VERSION = '0.24';
+export const VERSION = '0.25';
 
 const PORT = Number(process.env.PORT || 3400);
 // Where mediamtx serves HLS, and the path name inside it.
@@ -470,6 +470,46 @@ async function serveTrends(req, res, query) {
 
 // ---------------------------------------------------------------- routing
 
+// Whether this request came from the page itself rather than from somebody else's site.
+// Browsers set Sec-Fetch-Site on every request and an Origin on every POST, and neither can be
+// forged by script, so a request carrying neither is not a browser following our own page.
+function sameOrigin(req) {
+  const site = req.headers['sec-fetch-site'];
+  if (site) return site === 'same-origin' || site === 'none';
+  const origin = req.headers.origin;
+  if (!origin || !req.headers.host) return false;
+  try {
+    return new URL(origin).host === req.headers.host;
+  } catch {
+    return false;
+  }
+}
+
+// A small JSON body, with a cap: nothing posted here is bigger than a key and a flag.
+function readJson(req, limit = 4096) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) {
+        reject(new Error('too big'));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
 const server = http.createServer((req, res) => {
   let urlPath;
   let query;
@@ -479,6 +519,28 @@ const server = http.createServer((req, res) => {
     query = parsed.searchParams;
   } catch {
     return send(res, 400, 'bad request');
+  }
+
+  // The one thing on this server that writes: taking a spool off the stock list, or putting it
+  // back. It changes a flag and destroys nothing — see stock.js — which is what makes it safe
+  // enough to sit on a page anyone can reach.
+  //
+  // The guard here is against a DIFFERENT site making a visitor's browser post this, not
+  // against the visitor: a page served to the public cannot tell its owner from anyone else
+  // without a password, and this has none. Set one up at the proxy if that matters.
+  if (req.method === 'POST' && urlPath === '/api/stock/removed') {
+    if (!sameOrigin(req)) return send(res, 403, 'cross-site request');
+    return readJson(req).then(
+      (body) => {
+        const key = typeof body?.key === 'string' ? body.key : null;
+        if (!key) return send(res, 400, 'no spool named');
+        return stock.setRemoved(key, !!body.removed).then(
+          (found) => send(res, found ? 200 : 404, { ok: found }),
+          () => send(res, 500, 'could not write the ledger'),
+        );
+      },
+      () => send(res, 400, 'bad request'),
+    );
   }
 
   if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'method not allowed');

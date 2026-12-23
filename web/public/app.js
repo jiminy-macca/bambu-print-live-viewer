@@ -1730,14 +1730,32 @@ function spoolSpark(points) {
   return box;
 }
 
+let stockData = null;
+let stockShowRemoved = false;
+
+// Taking a spool off the list, or putting it back. The server is the one that decides, so the
+// list is re-read afterwards rather than patched here — a row that did not actually move
+// should not look as though it did.
+async function setRemoved(key, removed) {
+  const res = await fetch('/api/stock/removed', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ key, removed }),
+  });
+  if (!res.ok) throw new Error(String(res.status));
+  await loadStock();
+}
+
 function renderStock(data) {
+  stockData = data;
   stockBody.replaceChildren();
   const spools = data.spools || [];
   stockTotals.textContent = spools.length
     ? `${grams(data.stock)} on ${spools.length} spool${spools.length === 1 ? '' : 's'} · ${grams(data.used)} used`
     : '';
 
-  if (!spools.length) {
+  const removed = data.removed || [];
+  if (!spools.length && !removed.length) {
     stockBody.append(el('p', 'dim', 'No spools recorded yet. The ledger fills as the printer'
       + ' reads them, so this stays empty until an AMS has something in it.'));
     return;
@@ -1745,7 +1763,7 @@ function renderStock(data) {
 
   const groups = [
     ['In the AMS now', spools.filter((s) => s.loaded)],
-    ['Elsewhere', spools.filter((s) => !s.loaded)],
+    ['Storage', spools.filter((s) => !s.loaded)],
   ];
 
   for (const [title, list] of groups) {
@@ -1754,7 +1772,8 @@ function renderStock(data) {
     const table = el('table', 'stock-table');
     const head = el('tr', 'stock-cols');
     for (const [label, cls] of [['Spool', 'stock-what'], ['Where', 'stock-where'],
-      ['Level', 'stock-level'], ['', 'stock-spark'], ['Used', 'stock-used']]) {
+      ['Level', 'stock-level'], ['', 'stock-spark'], ['Used', 'stock-used'],
+      ['', 'stock-act']]) {
       head.append(el('th', cls, label));
     }
     const thead = el('thead');
@@ -1805,24 +1824,78 @@ function renderStock(data) {
         ? `${grams(s.used)} has come off this spool since it was first read, ${ago(s.firstSeen)}.`
         : 'Nothing has come off this spool since it was first read.';
       tr.append(used);
+
+      const act = el('td', 'stock-act');
+      const drop = el('button', 'row-btn', '×');
+      drop.type = 'button';
+      drop.title = s.loaded
+        ? 'Remove from the list. This spool is in the AMS, so it will come back on the next'
+          + ' reading — remove it once it is out.'
+        : 'Remove from the list. Nothing is deleted: it can be put back, and it comes back by'
+          + ' itself if the printer reads it again.';
+      drop.setAttribute('aria-label', `Remove ${s.material || 'this spool'} from the list`);
+      drop.addEventListener('click', () => setRemoved(s.key, true).catch(() => {
+        drop.textContent = '!';
+        drop.title = 'That did not go through. Try again.';
+      }));
+      act.append(drop);
+      tr.append(act);
       tbody.append(tr);
     }
     table.append(tbody);
     stockBody.append(table);
   }
 
+  if (removed.length) {
+    const toggle = el('button', 'link-btn',
+      `${removed.length} removed · ${stockShowRemoved ? 'hide' : 'show'}`);
+    toggle.type = 'button';
+    toggle.addEventListener('click', () => {
+      stockShowRemoved = !stockShowRemoved;
+      renderStock(stockData);
+    });
+    stockBody.append(el('h3', 'stock-head', 'Removed'), toggle);
+
+    if (stockShowRemoved) {
+      const list = el('div', 'stock-removed');
+      for (const s of removed) {
+        const row = el('div', 'removed-row');
+        const chip = el('span', `chip${s.colour ? '' : ' empty'}`);
+        if (s.colour) chip.style.background = s.colour;
+        row.append(chip, el('span', null, s.material || 'Unknown'),
+          el('span', 'dim', s.remain == null ? '' : `${s.remain}%`),
+          el('span', 'dim', `removed ${ago(s.removed)}`));
+        const back = el('button', 'link-btn', 'Put back');
+        back.type = 'button';
+        back.addEventListener('click', () => setRemoved(s.key, false).catch(() => {
+          back.textContent = 'failed';
+        }));
+        row.append(back);
+        list.append(row);
+      }
+      stockBody.append(list);
+    }
+  }
+
   stockBody.append(el('p', 'stock-note', 'Spools with an RFID tag are followed by the tag, so'
     + ' they keep their history across slots and across being taken out. Tagless spools are'
-    + ' matched on kind, colour and level, and a level that jumps up is read as a new spool.'));
+    + ' matched on kind, colour and level, and a level that jumps up is read as a new spool.'
+    + ' Removing a spool hides it and leaves what it printed in the totals; nothing is deleted,'
+    + ' and a spool the printer reads again comes back by itself.'));
+}
+
+async function loadStock() {
+  const res = await fetch('/api/stock', { cache: 'no-store' });
+  renderStock(await res.json());
 }
 
 async function openStock() {
   stockBody.replaceChildren(el('p', 'dim', 'Loading…'));
   stockTotals.textContent = '';
+  stockShowRemoved = false;
   stockDialog.showModal();
   try {
-    const res = await fetch('/api/stock', { cache: 'no-store' });
-    renderStock(await res.json());
+    await loadStock();
   } catch {
     stockBody.replaceChildren(el('p', 'dim', 'Could not read the filament ledger.'));
   }

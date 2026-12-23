@@ -50,6 +50,17 @@
 //
 // History is thinned to one point per level change, plus one per move between slots, so a
 // spool's line is as long as its life is eventful rather than as long as the uptime.
+//
+// ## Removing a spool
+//
+// A spool that has been used up or given away can be taken off the list, and nothing is
+// destroyed when it is: the record is marked `removed` and kept. Three reasons. The page it
+// sits behind is reachable from the internet, so a button that erased history would be an
+// erasable history; a spool put back in the AMS proves the removal wrong, and un-marks itself
+// on the next reading; and the grand totals would otherwise move backwards whenever somebody
+// tidied up. Removed spools keep counting towards what has been used — that filament really
+// did go through the machine — and stop counting towards what is on the shelf, which is the
+// one number a removal is usually meant to correct.
 
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -117,6 +128,7 @@ export class Stock {
             slot: typeof s.slot === 'string' ? s.slot : null,
             firstSeen: Number(s.firstSeen) || lastSeen,
             lastSeen,
+            removed: Number(s.removed) || null,
             points: Array.isArray(s.points)
               ? s.points
                 .filter((pt) => Array.isArray(pt) && Number.isFinite(Number(pt[0])))
@@ -216,6 +228,7 @@ export class Stock {
             slot: slotKey,
             firstSeen: now,
             lastSeen: now,
+            removed: null,
             points: [[now, remain, slotKey]],
           };
           this.#spools.set(key, spool);
@@ -253,6 +266,11 @@ export class Stock {
           if (remain != null) spool.remain = remain;
           spool.slot = slotKey;
           spool.lastSeen = now;
+          // Back in the machine, so it was not gone after all. A reading always beats a tidy-up.
+          if (spool.removed) {
+            spool.removed = null;
+            this.#dirty = true;
+          }
         }
         claimed.add(spool.key);
         present.add(spool.key);
@@ -293,7 +311,7 @@ export class Stock {
         tag: s.tag, uuid: s.uuid, identified: s.identified,
         material: s.material, type: s.type, colour: s.colour, code: s.code, sku: s.sku,
         weight: s.weight, remain: s.remain, floor: s.floor, used: Math.round(s.used),
-        slot: s.slot, firstSeen: s.firstSeen, lastSeen: s.lastSeen,
+        slot: s.slot, firstSeen: s.firstSeen, lastSeen: s.lastSeen, removed: s.removed,
         points: s.points,
       };
     }
@@ -307,6 +325,22 @@ export class Stock {
   // The ledger, loaded first so the dialog is not empty for the first minute after a restart.
   // Loaded spools come first, each with where it is; the rest follow by when they were last
   // seen. `names` maps an AMS id to what that unit is called, so the page need not know.
+  // Take a spool off the list, or put it back. Nothing is deleted either way — see the note on
+  // removal at the top. Returns false for a key that is not there, so a stale page cannot make
+  // the server pretend it did something.
+  async setRemoved(key, removed) {
+    await this.#load();
+    const spool = this.#spools.get(key);
+    if (!spool) return false;
+    const want = removed ? (spool.removed || Date.now()) : null;
+    if (spool.removed === want) return true;
+    spool.removed = want;
+    this.#dirty = false;
+    this.#wroteAt = Date.now();
+    await this.#save();
+    return true;
+  }
+
   async read(names = {}) {
     await this.#load();
     const spools = [...this.#spools.values()]
@@ -328,19 +362,23 @@ export class Stock {
           slot: slot == null ? null : Number(slot) + 1,
           firstSeen: s.firstSeen,
           lastSeen: s.lastSeen,
+          removed: s.removed || null,
           moves: new Set(s.points.map((pt) => pt[2]).filter(Boolean)).size,
           points: s.points.map(([at, remain]) => [at, remain]),
         };
       })
       .sort((a, b) => (b.loaded ? 1 : 0) - (a.loaded ? 1 : 0) || b.lastSeen - a.lastSeen);
 
+    const live = spools.filter((s) => !s.removed);
     return {
-      spools,
-      // Grams, over every spool this has ever watched — the running total of what has gone
-      // through the machine since the ledger started, not since the printer was new.
+      spools: live,
+      removed: spools.filter((s) => s.removed).sort((a, b) => b.removed - a.removed),
+      // Grams, over every spool this has ever watched, removed ones included — the running
+      // total of what has gone through the machine since the ledger started, not since the
+      // printer was new. Taking a spool off the list does not un-print what it printed.
       used: spools.reduce((sum, s) => sum + s.used, 0),
-      // What is on the shelf: everything with a level, loaded or not.
-      stock: spools.reduce((sum, s) => sum
+      // What is on the shelf: everything with a level that has not been removed.
+      stock: live.reduce((sum, s) => sum
         + (s.remain != null ? (s.remain / 100) * (s.weight || 1000) : 0), 0),
     };
   }

@@ -959,3 +959,26 @@ dialog#stock[open] { display: flex; flex-direction: column; }
   font-size: 0.68rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--dim);
 }
 .stock-cols th.stock-used { text-align: right; }
+
+/* Removing a spool, and putting it back. Nothing here deletes — see stock.js. */
+.stock-act { width: 1.6rem; text-align: right; }
+.row-btn {
+  border: 0; background: none; color: var(--dim); cursor: pointer;
+  font-size: 1rem; line-height: 1; padding: 0.2rem 0.3rem; border-radius: 5px;
+  /* Dim rather than hidden: a control nobody can find is not an option, it is a secret. */
+  opacity: 0.35; transition: opacity 0.12s, color 0.12s, background 0.12s;
+}
+.stock-table tr:hover .row-btn, .row-btn:focus-visible { opacity: 1; }
+.row-btn:hover { color: #e07a52; background: rgb(224 122 82 / 0.12); }
+
+.link-btn {
+  border: 0; background: none; padding: 0; cursor: pointer;
+  color: var(--accent); font-size: 0.78rem; text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.stock-removed { margin-top: 0.4rem; display: flex; flex-direction: column; gap: 0.35rem; }
+.removed-row {
+  display: flex; align-items: center; gap: 0.5rem;
+  font-size: 0.82rem; color: var(--dim);
+}
+.removed-row .link-btn { margin-left: auto; }

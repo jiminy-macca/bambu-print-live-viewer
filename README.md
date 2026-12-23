@@ -362,6 +362,23 @@ fresh one and the level jumps back to 100.
 That second path is the weaker claim and the page says so — every spool carries `identified`,
 and a matched-on-looks one gets a dashed `?` next to it.
 
+### Taking a spool off the list
+
+A spool that has been used up or given away can be removed, and nothing is destroyed when it
+is: the record is marked and kept. Three reasons for that.
+
+The page is reachable from the internet through the Cloudflare tunnel, so a button that erased
+history would be an erasable history. A spool put back in the AMS proves the removal wrong and
+un-marks itself on the next reading. And the grand totals would otherwise walk backwards every
+time somebody tidied up — so a removed spool keeps counting towards **used**, because that
+filament really did go through the machine, and stops counting towards **stock**, which is the
+number a removal is usually meant to correct.
+
+`POST /api/stock/removed` is the only request this server accepts that writes anything. It is
+guarded with `Sec-Fetch-Site`/`Origin` so another site cannot make a visitor's browser post it.
+That is not access control: there is no password here, so anyone who can open the page can
+remove a row — and put it back. Add one at the proxy if that is not acceptable.
+
 ### Why consumption is tracked against a floor
 
 The level gauge wanders. One AMS HT spool was watched reading **22, 25, 26 and 27 within an

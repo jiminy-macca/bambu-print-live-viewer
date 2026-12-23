@@ -165,5 +165,11 @@ label something oddly. All of it is in `web/printer.js`.
   level, and a level that jumps upward is read as a new spool rather than a refill. Usage is
   measured against the lowest level a spool has shown, not every downward step, because the
   gauge wanders by a few percent either way. Delete the file to start the ledger over.
+- **Removing a spool** from that list sets a flag; it does not delete anything. What the spool
+  printed stays in the total used, it stops counting towards what is on the shelf, and putting
+  it back in the AMS un-removes it on the next reading. This is the only request the server
+  accepts that writes anything, and it is guarded against other sites posting it — but **not**
+  against whoever can open the page, which on a public URL is anybody. Put a password at the
+  proxy if that matters to you.
 - **The warning labels** are a short table of HMS codes that have been seen and checked against
   the wiki. Anything else shows its code and links out, which is still useful.
