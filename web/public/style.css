@@ -726,8 +726,10 @@ button#notify[data-on="yes"] { border-color: #27543a; color: var(--live); }
   opacity: 0.9;
 }
 .frame[data-live] .poster:hover { opacity: 1; }
-/* The spinner and its text sit over the picture, so the scrim lifts to let it through. */
-.frame:not([data-live]) .overlay:has(~ .poster:not([hidden]))
+/* The spinner and its text sit over the picture, so the scrim lifts to let it through.
+   Ask the frame, not the sibling: the poster comes BEFORE the overlay in the markup, and
+   ~ only looks forward, so :has(~ .poster) here never matched anything. */
+.frame:not([data-live]):has(.poster:not([hidden])) .overlay
   { background: linear-gradient(to top, rgb(5 6 10 / 0.9), rgb(5 6 10 / 0.25) 45%); }
 /* The pill stays above the overlay's dimming, so it still reads while the camera
    is off or connecting, and both sit above the poster. */
