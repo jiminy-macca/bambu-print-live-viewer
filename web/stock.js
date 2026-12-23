@@ -140,7 +140,8 @@ export class Stock {
     this.#loaded = (async () => {
       try {
         const raw = JSON.parse(await fsp.readFile(this.#file, 'utf8'));
-        if (raw?.v !== 1 || !raw.spools) return;
+        if (![1, 2].includes(raw?.v) || !raw.spools) return;
+        const migrate = raw.v === 1;
         const cutoff = this.#now() - KEEP_FOR;
         for (const [key, s] of Object.entries(raw.spools)) {
           const lastSeen = Number(s?.lastSeen);
@@ -172,12 +173,40 @@ export class Stock {
                 .map((pt) => [Number(pt[0]), pt[1] == null ? null : Number(pt[1]), pt[2] ?? null])
               : [],
           });
+          if (migrate && Stock.#repair(this.#spools.get(key))) this.#dirty = true;
           const n = Number(String(key).split('#')[1]);
           if (Number.isFinite(n) && n >= this.#seq) this.#seq = n + 1;
         }
       } catch { /* no file yet, or a damaged one: it rebuilds from what the printer reports */ }
+      // A migration writes itself back at once rather than waiting for the next reading, so
+      // the file on disk stops claiming to be the version it no longer is.
+      if (this.#dirty) {
+        this.#dirty = false;
+        this.#wroteAt = this.#now();
+        await this.#save().catch(() => { /* read-only data dir: the repair still holds in memory */ });
+      }
     })();
     return this.#loaded;
+  }
+
+  // Undo the damage done by versions 0.24 and 0.25, which believed the 0 the AMS reports while
+  // re-reading a tag. A spool it hit is recognisable: a floor of 0 under a level that is
+  // plainly not 0, which cannot happen any other way, since the floor is the lowest level ever
+  // seen and a level only climbs back above it on a re-read.
+  //
+  // The history is the record of what was actually seen, so it can be replayed. Dropping the
+  // zeroes and running the floor rule over what is left — charge from the first reading down to
+  // the lowest seen since — gives back the figure the spool should have had. One spool here
+  // went from 970 g used to 50, which is what 97% to 92% of a 1 kg spool really is.
+  static #repair(spool) {
+    if (!spool || spool.floor !== 0 || !(spool.remain > MIN_DROP)) return false;
+    const kept = spool.points.filter((pt) => pt[1] !== 0);
+    const levels = kept.map((pt) => pt[1]).filter((n) => Number.isFinite(n));
+    if (!levels.length) return false;
+    spool.points = kept;
+    spool.floor = Math.min(...levels, spool.remain);
+    spool.used = ((levels[0] - Math.min(...levels)) / 100) * (spool.weight || 1000);
+    return true;
   }
 
   // A tagged spool's key never changes, so the tag is the key. A tagless one gets a counter,
@@ -373,7 +402,7 @@ export class Stock {
         points: s.points,
       };
     }
-    const body = JSON.stringify({ v: 1, spools }, null, 1);
+    const body = JSON.stringify({ v: 2, spools }, null, 1);
     await fsp.mkdir(path.dirname(this.#file), { recursive: true });
     const tmp = `${this.#file}.tmp`;
     await fsp.writeFile(tmp, body);

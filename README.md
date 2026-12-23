@@ -419,6 +419,12 @@ A spool's first reading can be one of those zeroes too, which would leave its fl
 stop it ever recording anything again. So until a spool has had any consumption charged, its
 floor follows the reading up as well as down.
 
+A ledger written by 0.24 or 0.25 already has the phantom charge in it, so `stock.json` carries
+a version and is repaired on load. A spool the bug hit is recognisable — a floor of 0 under a
+level that is plainly not 0, which cannot arise any other way — and the stored history is the
+record of what was actually seen, so dropping the zeroes and replaying the floor rule over what
+is left gives back the right figure. The file is rewritten as `v: 2`.
+
 ### Four things in here that are not verified
 
 Everything else on the page was read off the printer and checked. These three could not be, and
