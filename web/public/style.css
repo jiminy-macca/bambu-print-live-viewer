@@ -599,8 +599,6 @@ footer { text-align: center; font-size: 0.85rem; }
   backdrop-filter: blur(4px);
   border-color: rgb(255 255 255 / 0.14);
 }
-/* Above the overlay's dimming, so it still reads while the camera is off or connecting. */
-.overlay { z-index: 1; }
 
 /* ---------------------------------------------------------------- recent prints */
 
@@ -622,9 +620,9 @@ dialog#history[open] { display: flex; flex-direction: column; }
   display: flex; align-items: center; justify-content: space-between; gap: 1rem;
   padding: 0.85rem 1rem;
   border-bottom: 1px solid var(--border);
+  flex: 0 0 auto;
 }
 .dialog-head h2 { margin: 0; font-size: 1rem; }
-.dialog-head { flex: 0 0 auto; }
 /* Takes the height the head leaves, and scrolls inside it. It used to carry
    max-height: calc(80svh - 4rem), which on a tall window came out larger than the dialog's own
    min(80svh, 44rem) cap — so the body never reached its own scroll limit and the dialog, which
@@ -729,8 +727,10 @@ button#notify[data-on="yes"] { border-color: #27543a; color: var(--live); }
 }
 .frame[data-live] .poster:hover { opacity: 1; }
 /* The spinner and its text sit over the picture, so the scrim lifts to let it through. */
-.frame:not([data-live]) .overlay:has(~ .poster:not([hidden])),
-.overlay.with-poster { background: linear-gradient(to top, rgb(5 6 10 / 0.9), rgb(5 6 10 / 0.25) 45%); }
+.frame:not([data-live]) .overlay:has(~ .poster:not([hidden]))
+  { background: linear-gradient(to top, rgb(5 6 10 / 0.9), rgb(5 6 10 / 0.25) 45%); }
+/* The pill stays above the overlay's dimming, so it still reads while the camera
+   is off or connecting, and both sit above the poster. */
 .overlay { z-index: 2; }
 .frame .badge { z-index: 3; }
 
