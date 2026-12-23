@@ -938,12 +938,13 @@ dialog#stock[open] { display: flex; flex-direction: column; }
 }
 .stock-where { color: var(--dim); white-space: nowrap; }
 .stock-level { white-space: nowrap; }
-.bar {
+/* Not .bar: the page header is .bar, and this file would win on source order. */
+.level-bar {
   display: inline-block; width: 4.5rem; height: 0.42rem; border-radius: 3px;
   background: #222835; overflow: hidden; vertical-align: middle;
 }
-.bar-fill { display: block; height: 100%; background: var(--accent); }
-.bar-fill.low { background: #c2683a; }
+.level-fill { display: block; height: 100%; background: var(--accent); }
+.level-fill.low { background: #c2683a; }
 .stock-pct { margin-left: 0.45rem; font-variant-numeric: tabular-nums; }
 .stock-spark { width: 72px; }
 .spark svg { display: block; }

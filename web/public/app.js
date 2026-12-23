@@ -1807,8 +1807,8 @@ function renderStock(data) {
       if (s.remain == null) {
         level.append(el('span', 'dim', '—'));
       } else {
-        const bar = el('span', 'bar');
-        const fill = el('span', 'bar-fill');
+        const bar = el('span', 'level-bar');
+        const fill = el('span', 'level-fill');
         fill.style.width = `${s.remain}%`;
         if (s.remain <= 15) fill.classList.add('low');
         bar.append(fill);
