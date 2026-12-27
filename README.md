@@ -493,9 +493,17 @@ with no route to the internet, which is the point of a LAN-only viewer.
 
 It is a snapshot, so it goes stale as Bambu document new codes — which is exactly where this
 machine sits, being newer than most of the list. So it also refreshes itself into `DATA_DIR`
-weekly, with the vendored copy as the floor: the newer of the two wins, a failed or truncated
-fetch changes nothing, and `HMS_REFRESH=false` turns it off entirely. Nothing about the printer
-or its owner goes out with the request.
+weekly, with the vendored copy as the floor: a failed or truncated fetch changes nothing, and
+`HMS_REFRESH=false` turns it off entirely. Nothing about the printer or its owner goes out with
+the request.
+
+**The two tables are merged, not swapped**, because Bambu's list shrinks as well as grows.
+Their 2026-12-26 release dropped 21 codes the 2026-12-21 one explained — every chamber heater
+fault, every heatbed acceleration sensor fault, and eight firmware-download ones — while adding
+one. Taking it wholesale would have left a printer with a heated chamber unable to explain its
+own chamber heater. So a refresh adds and rewords, and never removes: the newer wording wins
+where both tables have one, and a sentence Bambu withdraw is kept, because a description they
+gave once beats a bare number forever.
 
 **A code nobody has published a word about says so**, rather than showing a blank label. Where
 this machine has raised one and Bambu's own software explained it — the printer's screen, or

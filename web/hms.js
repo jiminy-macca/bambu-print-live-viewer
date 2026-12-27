@@ -14,8 +14,9 @@
 //
 // It is a snapshot, so it goes stale as Bambu document new codes — which is exactly where this
 // machine sits, being newer than most of the list. So the file can also be refreshed into
-// DATA_DIR at runtime, weekly, with the vendored copy as the floor: the newer of the two wins,
-// a failed fetch changes nothing, and HMS_REFRESH=false turns the whole thing off.
+// DATA_DIR at runtime, weekly, with the vendored copy as the floor: the two are merged rather
+// than swapped, a failed fetch changes nothing, and HMS_REFRESH=false turns the whole thing
+// off. Merged, because Bambu withdraw codes as well as add them — see #merge.
 //
 // What this does NOT do any more is link to the wiki. The page used to send people to
 // wiki.bambulab.com/en/h2/troubleshooting/hmscode/<code>, which 404s for every code there is —
@@ -90,17 +91,38 @@ export class HmsCodes {
     return { ver: String(raw.ver || '0'), hms: raw.hms, err: raw.err || {} };
   }
 
+  // Newer never simply replaces older. Bambu's list is not only added to: the 2026-12-26
+  // release dropped 21 codes the 2026-12-21 one explained, including every chamber heater and
+  // heatbed acceleration sensor fault — on a machine with a heated chamber. A code they stop
+  // publishing is not a code the printer stops raising, so the two tables are merged and the
+  // newer wording wins only where both have one. A withdrawn sentence is kept: a description
+  // Bambu gave once beats a bare number forever.
+  static #merge(older, newer) {
+    return {
+      ver: newer.ver > older.ver ? newer.ver : older.ver,
+      hms: { ...older.hms, ...newer.hms },
+      err: { ...older.err, ...newer.err },
+    };
+  }
+
   async #load() {
-    // The vendored copy is the floor and must always load; a downloaded one only replaces it if
-    // it is both readable and newer, so a truncated or rolled-back download cannot make the
-    // page less able to explain itself than the day it was deployed.
+    // The vendored copy is the floor and must always load, so a truncated or rolled-back
+    // download cannot make the page less able to explain itself than the day it was deployed.
+    let vendored = null;
+    let cached = null;
     try {
-      this.#table = HmsCodes.#read(VENDORED);
+      vendored = HmsCodes.#read(VENDORED);
     } catch { /* if even this fails, codes simply go unexplained */ }
     try {
-      const cached = HmsCodes.#read(this.#file);
-      if (cached.ver > this.#table.ver) this.#table = cached;
+      cached = HmsCodes.#read(this.#file);
     } catch { /* nothing cached yet, which is the normal case */ }
+    if (vendored && cached) {
+      this.#table = cached.ver > vendored.ver
+        ? HmsCodes.#merge(vendored, cached)
+        : HmsCodes.#merge(cached, vendored);
+    } else if (vendored || cached) {
+      this.#table = vendored || cached;
+    }
   }
 
   get version() {
@@ -146,12 +168,14 @@ export class HmsCodes {
       err: pick(err),
     };
     if (!(next.ver > this.#table.ver)) return;
+    // The union, not the download, is what gets kept — see #merge.
+    const merged = HmsCodes.#merge(this.#table, next);
 
     await fsp.mkdir(path.dirname(this.#file), { recursive: true });
     const tmp = `${this.#file}.tmp`;
-    await fsp.writeFile(tmp, zlib.gzipSync(JSON.stringify(next), { level: 9 }));
+    await fsp.writeFile(tmp, zlib.gzipSync(JSON.stringify(merged), { level: 9 }));
     await fsp.rename(tmp, this.#file);
-    this.#table = next;
+    this.#table = merged;
   }
 
   // The sentence for an HMS code, and where it came from — the two are not the same claim.
