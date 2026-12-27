@@ -706,7 +706,7 @@ function showWarning(h) {
   add('Code', h.code);
   if (h.severity) add('Severity', SEVERITY[h.severity].word);
   add('Source', h.source === 'bambu' ? 'Bambu\u2019s published code list'
-    : h.source === 'observed' ? 'Read off this printer\u2019s own screen \u2014 Bambu publish nothing for this code'
+    : h.source === 'observed' ? 'Transcribed from Bambu\u2019s own software for this printer \u2014 it is not in their published list'
       : 'Nothing published, nothing recorded');
   warningBody.append(facts);
 

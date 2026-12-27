@@ -39,14 +39,17 @@ const MAX_DOWNLOAD = 4 * 1024 * 1024;
 // Codes this machine has shown that Bambu do not publish a word about. The H2C is newer than
 // the list, and a code missing from it is not a code the printer will not raise.
 //
-// These are transcribed from the printer's own screen, which always has a sentence even when
-// the published list does not. They are marked as read off the machine rather than published —
-// a different claim, made in a different place, and the page says which one it is showing.
+// These are transcribed from Bambu's own software — the printer's screen, or their app, both of
+// which have a sentence even when the published list does not. They are marked as read off the
+// machine rather than published — a different claim, made in a different place, and the page
+// says which one it is showing.
 //
-// Both of these also make the case for never guessing a code's meaning from its neighbours.
-// 9600 is the only module in Bambu's entire list with a published front-door code, and 9600
-// here is the chamber one; the door is A700, which appears nowhere in the list at all. Reading
-// the module across would have got both of them exactly the wrong way round.
+// These also make the case for never guessing a code's meaning from its neighbours. 9600 is the
+// only module in Bambu's entire list with a published front-door code, and 9600 here is the
+// chamber one; the door is A700, which appears nowhere in the list at all. Reading the module
+// across would have got both of them exactly the wrong way round. Module 2500 below is worse
+// still: Bambu's list has no 2500 code of any kind, and nothing in it mentions an eddy current
+// sensor, so there was nothing to read across from in the first place.
 const OBSERVED = {
   // Both read off this H2C's screen on 2026-12-22, mid-print, chamber at 40°C.
   '0300960000030001': 'The chamber temperature is high or air filtration is enabled. The system '
@@ -54,6 +57,11 @@ const OBSERVED = {
     + 'enabled, open the front door/top cover or lower the ambient temperature.',
   '0300A70000030001': 'Front door open. Please stay safe while printing. Adjust door behavior '
     + 'in Settings > Print Options.',
+  // Raised 2026-12-27 and transcribed from Bambu's own app rather than the printer's screen.
+  // The eddy current sensor is how the toolhead finds the bed, so this one is worth acting on:
+  // it is fatal severity, and it names the extruder that was printing at the time.
+  '030025000001000C': 'An anomalous jump in the right extruder eddy current sensor data has '
+    + 'been detected, potentially caused by poor sensor contact or a faulty sensor.',
 };
 
 // The low half of the second word. 1, 2 and 3 are all that appear across the whole list — 670,

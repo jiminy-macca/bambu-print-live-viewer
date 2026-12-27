@@ -433,15 +433,19 @@ each fails harmlessly:
 1. **The MakerWorld link.** `https://makerworld.com/en/models/<design_id>` matches the URL shape
    seen in the wild, but makerworld.com answers automated requests with 403, so it could not be
    confirmed from here. A wrong guess is a link that 404s.
-2. **Two codes this H2C raises that Bambu document nowhere.** `0300_9600_0003_0001` is the
-   chamber running hot or filtration being on, and `0300_A700_0003_0001` is the front door
-   being open. Both wordings are transcribed from the printer's own screen into `OBSERVED` in
-   `hms.js` and shown as read off the machine rather than as Bambu's.
+2. **Three codes this H2C raises that Bambu document nowhere.** `0300_9600_0003_0001` is the
+   chamber running hot or filtration being on, `0300_A700_0003_0001` is the front door being
+   open, and `0300_2500_0001_000C` is an anomalous jump in the right extruder's eddy current
+   sensor. The first two are transcribed from the printer's own screen and the third from
+   Bambu's app, into `OBSERVED` in `hms.js`, and all three are shown as read off the machine
+   rather than as Bambu's.
 
    They are also the standing argument against guessing a code from its neighbours. `9600` is
    the only module in Bambu's entire list carrying a published **front door** code — and `9600`
    here is the **chamber** one. The door is `A700`, which does not appear anywhere in the list
    at all. Reading the module across would have got both of them exactly the wrong way round.
+   `2500` is worse: the published list has no `2500` code of any kind, and nothing anywhere in
+   it mentions an eddy current sensor, so there was nothing to read across from.
 3. **Which side each extruder is on.** Not in the data at all, and it was recorded backwards
    for three weeks: **position 0 is the LEFT extruder, position 1 is the RIGHT one**, corrected
    2026-12-22 against which nozzle was printing — the current extruder read 1 while the
@@ -494,9 +498,10 @@ fetch changes nothing, and `HMS_REFRESH=false` turns it off entirely. Nothing ab
 or its owner goes out with the request.
 
 **A code nobody has published a word about says so**, rather than showing a blank label. Where
-this machine has raised one and the printer's own screen explained it, that wording is recorded
-in `OBSERVED` in `hms.js` and shown as *read off this printer's own screen* rather than as
-Bambu's — a different claim, made in a different place.
+this machine has raised one and Bambu's own software explained it — the printer's screen, or
+their app — that wording is recorded in `OBSERVED` in `hms.js` and shown as *transcribed from
+Bambu's own software for this printer* rather than as their published list: a different claim,
+made in a different place.
 
 **Where each form of the text goes.** The alert line over the picture and the row in the side
 panel both get the **first sentence only** — "Front door open." is the whole news, and the
