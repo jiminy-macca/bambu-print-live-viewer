@@ -312,18 +312,47 @@ export class Printer {
   // the length of info[], and it agreeing is what makes the current-extruder field a reading
   // rather than a guess. Returns null when the printer reports no extruder block, or no state
   // word to go with it, which is every single-nozzle model.
+  //
+  // But the state word is not always that full. On 2026-12-29, 29% into a print off extruder 0,
+  // it read plainly 2: the count and nothing else, so the current and target fields were zero
+  // by absence of information rather than by assertion. Zero happened to be right that day, and
+  // would have named the wrong nozzle had the other one been printing.
+  //
+  // So temperature decides and the state bits only break ties. An extruder with a target set is
+  // one the printer intends to push filament through; an idle one sits with target 0 whatever
+  // the state word claims. Exactly one hot extruder IS the answer. With none hot (an idle
+  // machine) or more than one (a genuine two-colour print), there is nothing to choose between
+  // and the state word stands. This is the same rule the toolhead tiles use for `working`,
+  // which is why they were right about which nozzle was printing while this was wrong.
   #toolhead() {
     const ex = this.#raw.device?.extruder;
     const info = ex?.info;
     if (!Array.isArray(info) || !info.length) return null;
     const state = this.#num(ex.state);
     if (state == null || state < 0) return null;
-    const id = (state >>> 4) & 0xf;
+
+    const hot = info.filter((e) => {
+      const packed = this.#num(e?.temp);
+      return packed != null && packed >= 0 && packed >>> 16 > 0;
+    });
+    const stated = (state >>> 4) & 0xf;
+    const id = hot.length === 1 ? this.#num(hot[0].id) : stated;
+
     // 0xf is Bambu's "mid-change, ask again" value, and anything else that does not name an
     // entry we have is not something to guess about either.
-    const entry = info.find((e) => this.#num(e?.id) === id);
+    const entry = id == null ? null : info.find((e) => this.#num(e?.id) === id);
     if (!entry) return null;
-    return { count: (state & 0xf) || info.length, current: id, target: (state >>> 8) & 0xf, entry };
+    return {
+      count: (state & 0xf) || info.length,
+      current: id,
+      // The switching-to field is the state word's alone — nothing in the temperatures says
+      // where the printer is heading next — so it keeps the stated current as its baseline.
+      target: (state >>> 8) & 0xf,
+      entry,
+      // How `current` was settled, for anyone reading a raw dump and wondering why it differs
+      // from the state word.
+      source: hot.length === 1 ? 'temperature' : 'state',
+    };
   }
 
   // Which AMS slot is actually feeding, as a set of (unitId << 8) | slotId.

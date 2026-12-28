@@ -331,6 +331,26 @@ target 1. The count is the part worth leaning on — it can be checked against t
 `info[]` without trusting anything else, and it agreeing is what makes the current-extruder
 field a reading rather than a guess.
 
+**But the word is not always that full.** Caught 29% into a print on 2026-12-29 it read plainly
+`2` — the count and nothing else, so the current and target fields were zero by *absence of
+information* rather than by assertion. Zero happened to be right that day; had the other nozzle
+been printing, the page would have named the wrong one.
+
+So the page settles the current extruder by **temperature**, and uses these bits only to break
+ties:
+
+| What the data shows | What the page takes as current |
+|---|---|
+| exactly one extruder with a target temperature set | that one, whatever the state word says |
+| none hot — an idle machine | the state word's bits 4-7 |
+| more than one hot — a genuine two-colour print | the state word's bits 4-7 |
+
+An extruder with a target set is one the printer intends to push filament through; an idle one
+sits at target 0 however the state word reads. This is the same test the toolhead tiles have
+always used for *working*, which is why those tiles stayed right about which nozzle was printing
+while the progress card's nozzle row did not. `toolhead.source` in a raw dump says which of the
+two settled it, `temperature` or `state`.
+
 Corroboration, in case this ever needs re-checking: the feeding tray reported `state: 27` while
 every idle one reported `11`, and the extruder drawing from it had a packed temperature
 decoding to 270/270 — ABS, not the PETG `tray_now` was pointing at.

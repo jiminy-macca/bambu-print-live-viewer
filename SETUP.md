@@ -149,10 +149,13 @@ label something oddly. All of it is in `web/printer.js`.
 - **Which spool is feeding** is read from `device.extruder.info[].snow` for the extruder that
   is printing, because this printer's `ams.tray_now` is stale — it sat on slot 1 of the first
   unit through a print fed entirely from another one. `snow` means *loaded*, though, so on a
-  two-nozzle machine with filament in both it names two slots; which of them is on the plate
-  comes from bits 4-7 of `device.extruder.state`. A printer that reports no extruder block
-  (X1, P1, A1) falls back to `tray_now`. If your page highlights the wrong spool, those are the
-  fields to look at, in `web/printer.js`.
+  two-nozzle machine with filament in both it names two slots; which of them is on the plate is
+  whichever extruder has a target temperature set, falling back to bits 4-7 of
+  `device.extruder.state` when none or both are hot. **Temperature leads because the state word
+  is not always full**: this printer has been caught mid-print reporting only the extruder
+  count, with the current-extruder field zero by omission. A printer that reports no extruder
+  block (X1, P1, A1) falls back to `tray_now`. If your page highlights the wrong spool, those
+  are the fields to look at, in `web/printer.js`.
 - **The nozzle temperature** is that same current extruder's, not `print.nozzle_temper` — the
   top-level pair tracks extruder 0 on a two-nozzle machine however the toolhead is set, so it
   will happily report an idle nozzle cooling to ambient while the other one prints. Single-nozzle
