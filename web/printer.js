@@ -124,9 +124,10 @@ const AMS_NAMES = {
   n3s: 'AMS HT',
 };
 
-// Which side of the carriage each extruder position is on, as you face the machine. Nothing in
-// the data says — see EXTRUDERS in #tools for where it came from and why it was corrected.
-const EXTRUDER_SIDES = ['Left', 'Right'];
+// Which side of the carriage each extruder position is on, as you face the machine. Indexed by
+// extruder position, NOT by the order they are drawn in. Nothing in the data says which is
+// which — see EXTRUDERS in #tools for where this came from and why it has moved twice.
+const EXTRUDER_SIDES = ['Right', 'Left'];
 
 export class Printer {
   #client = null;
@@ -453,16 +454,33 @@ export class Printer {
   // and position 1 reports `sn: "N/A"` and no wear, so it is the standard H2 nozzle, which has
   // no electronics to answer with. The bay is induction throughout.
   //
-  // The sides come from the user, and they are the other way round from how they were first
-  // recorded: **position 0 is the LEFT extruder and position 1 is the RIGHT one** (2026-12-22,
-  // corrected from 2026-11-28, confirmed by which one was printing — the current extruder read
-  // 1 while the right-hand nozzle was laying down PETG). Bambu's own code hints at the same
-  // reversal: DevExtder::to_physical_extruder_id swaps ids 0 and 1 whenever there are two.
-  // So the induction hotend is on the left and the plain one on the right.
+  // The sides come from the user. **Position 0 is the RIGHT extruder and position 1 is the LEFT
+  // one** — which is what 2026-11-28 first recorded; 2026-12-22 flipped it and 2026-12-28 put it
+  // back. Two independent things settle it, and they agree:
   //
-  // EXTRUDERS below is the only place that mapping lives, and it also sets the order the two
-  // are drawn in: left first, as you face the machine. `label` is just position + 1, so it
-  // belongs to the position and did not move when the sides did.
+  //   - Position 0 is the induction carriage. The data settles that much on its own, just
+  //     above: it reports a serial, a wear figure and a running total, where position 1 answers
+  //     `sn: "N/A"`. And the induction hotend is the right-hand one (user, 2026-12-23).
+  //   - Each AMS feeds one carriage, which `snow` gives directly: AMS 2 Pro (unit 0) feeds
+  //     position 0, the AMS HT (unit 128) feeds position 1. The AMS 2 Pro is plugged into the
+  //     right-hand extruder (user, 2026-12-28) — a cable, which anyone can go and look at.
+  //
+  // Bambu's own code is consistent with it too: DevExtder::to_physical_extruder_id swaps ids 0
+  // and 1 whenever there are two, so logical 0 is the far physical one.
+  //
+  // What went wrong in between, because it is worth not repeating: on 2026-12-22 the current
+  // extruder read 1 while the user said the right-hand nozzle was printing, so position 1 was
+  // taken for the right. But that print was fed by the AMS HT, so the same reading quietly made
+  // the AMS HT the right-hand unit, which the cables say it is not. It also left this comment
+  // claiming the induction hotend was on the left, one paragraph below the data showing
+  // position 0 is the induction one and a day after the user said that one is on the right.
+  //
+  // So do not flip this again on one observation of which nozzle looks busy — which nozzle is
+  // busy changes between prints. Check it against the AMS wiring, which does not.
+  //
+  // EXTRUDERS below is the only place the mapping lives, and it is listed in the order the two
+  // are drawn: left first as you face the machine, which is position 1 and then position 0.
+  // `label` is just position + 1, so it belongs to the position and does not move with a side.
   //
   // A standard H2 nozzle has no electronics, so the printer can describe it (its exist bit is
   // set, with a type and a bore) but cannot identify it: no serial, no wear, no running total.
@@ -483,8 +501,8 @@ export class Printer {
     }
 
     const EXTRUDERS = [
-      { position: 0, side: EXTRUDER_SIDES[0], label: 'Extruder 1', family: 'induction' },
       { position: 1, side: EXTRUDER_SIDES[1], label: 'Extruder 2', family: 'standard' },
+      { position: 0, side: EXTRUDER_SIDES[0], label: 'Extruder 1', family: 'induction' },
     ];
 
     const describe = (n) => {

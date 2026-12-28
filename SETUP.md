@@ -158,9 +158,11 @@ label something oddly. All of it is in `web/printer.js`.
   will happily report an idle nozzle cooling to ambient while the other one prints. Single-nozzle
   printers use the top-level pair, which is correct for them.
 - **Left and right** are not in the printer's data anywhere. `EXTRUDER_SIDES` in
-  `web/printer.js` says position 0 is the left extruder and position 1 the right, which is
+  `web/printer.js` says position 0 is the right extruder and position 1 the left, which is
   **this machine, checked by eye**; if your toolhead panel has them the wrong way round, that
-  one-line constant is the only thing to change and the progress card follows it.
+  one-line constant is the only thing to change and the progress card follows it. Check it
+  against which AMS is plugged into which extruder rather than against which nozzle happens to
+  be printing — the wiring stays put, and the busy nozzle does not.
 - **Filament Stock** is a ledger of spools rather than slots, in `/srv/printdata/stock.json`.
   Bambu spools are followed by their RFID tag, so they keep their history across slots and
   across being taken out of the machine; spools with no tag are matched on kind, colour and

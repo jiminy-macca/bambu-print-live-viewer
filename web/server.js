@@ -22,7 +22,7 @@ import { HumidityWatch } from './humidity.js';
 import { Stock } from './stock.js';
 import { HmsCodes } from './hms.js';
 
-export const VERSION = '0.31';
+export const VERSION = '0.32';
 
 const PORT = Number(process.env.PORT || 3400);
 // Where mediamtx serves HLS, and the path name inside it.

@@ -446,17 +446,27 @@ each fails harmlessly:
    at all. Reading the module across would have got both of them exactly the wrong way round.
    `2500` is worse: the published list has no `2500` code of any kind, and nothing anywhere in
    it mentions an eddy current sensor, so there was nothing to read across from.
-3. **Which side each extruder is on.** Not in the data at all, and it was recorded backwards
-   for three weeks: **position 0 is the LEFT extruder, position 1 is the RIGHT one**, corrected
-   2026-12-22 against which nozzle was printing — the current extruder read 1 while the
-   right-hand nozzle laid down PETG. Bambu's own `DevExtder::to_physical_extruder_id` swaps ids
-   0 and 1 whenever there are two, which is a hint the same reversal bit them.
+3. **Which side each extruder is on.** Not in the data at all, and it has moved twice:
+   **position 0 is the RIGHT extruder, position 1 is the LEFT one** — as first recorded on
+   2026-11-28, flipped on 2026-12-22, and put back on 2026-12-28. Two independent facts settle
+   it and they agree: position 0 is the induction carriage (the data proves that much, below)
+   and the induction hotend is the right-hand one; and position 0 is fed by the AMS 2 Pro,
+   which is the unit plugged into the right-hand extruder. Bambu's own
+   `DevExtder::to_physical_extruder_id` swaps ids 0 and 1 whenever there are two, which is
+   consistent with logical 0 being the far physical one.
+
+   The flip in between is the cautionary tale. The current extruder read 1 while the right-hand
+   nozzle was said to be printing, so position 1 was taken for the right. That print was fed by
+   the AMS HT, so the same reading silently made the AMS HT the right-hand unit — which the
+   cables say it is not — and left the code asserting the induction hotend was on the left, one
+   paragraph below the data showing position 0 is the induction one. **Which nozzle is busy
+   changes between prints; the AMS wiring does not.** Check it against the wiring.
 
    The **family** is firmer, because the data does settle it: position 0 answers with a serial
    and a wear figure, so it is the induction hotend; position 1 answers `sn: "N/A"` with no
    wear, because a standard H2 nozzle has no electronics to answer with. `type` (`HS00`/`HS01`)
-   is no help — it tracks the bore, not the family. So the induction hotend is on the left and
-   the plain one on the right, and the bay is induction throughout.
+   is no help — it tracks the bore, not the family. So the induction hotend is on the right and
+   the plain one on the left, and the bay is induction throughout.
 
    It all lives in `EXTRUDER_SIDES` and `EXTRUDERS` in `printer.js`, which also set the order
    the two are drawn in. The nozzle row on the progress card names the side from the same
